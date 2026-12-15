@@ -35,6 +35,7 @@ Discord, Discord возвращает его сюда, а отсюда брау�
   GET  ?step=keys       список ключей — автор
   POST ?step=keyrevoke  отозвать ключ {code} — автор
   GET  ?step=paylog     последние уведомления об оплате — автор
+  POST ?step=grant      продлить подписку {uid, days} — автор (пропуск или куки сайта)
 
 Подписка. Срок подписки, заказы и платежи хранятся в Postgres (Neon),
 там же, где форум. Уведомлению Platega на слово не верим: по номеру
@@ -1175,8 +1176,7 @@ class handler(BaseHTTPRequestHandler):
             return self._send(200, {"keys": make_keys(days, uses, count, note, uid),
                                     "days": days, "uses": uses})
         if step == "grant":
-            auth = self.headers.get("Authorization", "")
-            who = verify(auth[7:] if auth.startswith("Bearer ") else "")
+            who, _ = _who(self.headers)
             if not who or who.get("uid") not in ADMINS:
                 return self._send(403, {"error": "только для автора"})
             try:
