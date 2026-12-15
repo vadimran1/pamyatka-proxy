@@ -41,7 +41,7 @@ Discord, Discord возвращает его сюда, а отсюда брау�
 транзакции сами спрашиваем у Platega статус и сумму и только потом
 продлеваем. Каждый платёж засчитывается один раз.
 """
-import os, re, json, time, hmac, base64, hashlib, secrets
+import os, re, json, time, hmac, base64, hashlib, secrets, threading
 import urllib.request, urllib.parse, urllib.error
 from http.server import BaseHTTPRequestHandler
 
@@ -241,8 +241,20 @@ PG_SCHEMA = (
         amount TEXT NOT NULL DEFAULT '')""",
 )
 _pg = {"conn": None, "ready": False}
+_PG_LOCK = threading.RLock()
 
 
+def _pg_locked(fn):
+    """Одно соединение на экземпляр, а запросы идут в потоках параллельно:
+    без замка второй поток падает с «cannot be re-entered recursively»."""
+    def run(*args):
+        with _PG_LOCK:
+            return fn(*args)
+    return run
+
+
+
+@_pg_locked
 def pg(fn, *args):
     """fn(cur, *args) в одной транзакции Postgres.
 

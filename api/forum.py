@@ -36,7 +36,7 @@ PAMYATKA_FORUM_KEY, вводится на сайте по адресу /#admin.
        action: delete | status | reply | delcomment
   GET  ?step=admin                  проверить ключ (X-Forum-Key)
 """
-import os, re, json, time, hmac, hashlib, secrets
+import os, re, json, time, hmac, hashlib, secrets, threading
 import urllib.request, urllib.parse
 from http.server import BaseHTTPRequestHandler
 
@@ -419,6 +419,17 @@ CREATE TABLE IF NOT EXISTS forum_meta (
 """
 
 _pg = {"conn": None, "ready": False}
+_PG_LOCK = threading.RLock()
+
+
+def _pg_locked(fn):
+    """Одно соединение на экземпляр, а запросы идут в потоках параллельно:
+    без замка второй поток падает с «cannot be re-entered recursively»."""
+    def run(*args):
+        with _PG_LOCK:
+            return fn(*args)
+    return run
+
 
 
 def _pg_conn():
@@ -440,6 +451,7 @@ def _pg_drop():
         pass
 
 
+@_pg_locked
 def pg_run(fn, *args):
     """Выполнить fn(cur, *args) в одной транзакции.
 
