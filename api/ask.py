@@ -692,6 +692,19 @@ def _one(question, context, catalog, provider, key, model):
     return text
 
 
+def _log_fail(provider, e, spent):
+    """Почему сеть не ответила — в логи Vercel, иначе причину не узнать."""
+    detail = ""
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            detail = e.read(300).decode("utf-8", "replace")
+        except Exception:
+            pass
+    print("нейросеть %s: %s %s за %.1f с %s" % (
+        provider, type(e).__name__, getattr(e, "code", "") or str(e)[:120],
+        spent, " ".join(detail.split())[:300]))
+
+
 class handler(BaseHTTPRequestHandler):
     def _send(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -835,16 +848,11 @@ class handler(BaseHTTPRequestHandler):
                 used = prov
                 last = None
                 break
-            except urllib.error.HTTPError as e:
-                last = e
-                # 503/429/500 — сеть занята, имеет смысл попробовать другую;
-                # 401/402 — ключ или деньги, перебор ничего не даст
-                if e.code not in (429, 500, 502, 503) or n == len(order) - 1:
-                    break
             except Exception as e:
+                # любая беда одной сети (занята, ключ, закрылась — 410) —
+                # повод спросить следующую, у неё свой ключ и свой сервис
                 last = e
-                if n == len(order) - 1:
-                    break
+                _log_fail(prov, e, time.time() - started)
         if last is not None:
             # все сети отказали или не успели — отвечаем понятно, а не падаем
             code = getattr(last, "code", None)
