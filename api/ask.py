@@ -6,7 +6,7 @@ ai.py, потом пересоберите.
 
 Ключ лежит в переменных окружения Vercel, в программе его нет.
 """
-import os, re, json, time, urllib.request, urllib.error
+import os, re, json, time, urllib.request, urllib.error, threading
 from http.server import BaseHTTPRequestHandler
 
 KNOWN = ("gemini", "deepseek", "odirouter", "orcarouter")
@@ -333,8 +333,20 @@ def _find_pg():
 
 _PG_URL = _find_pg()
 _PG = {"c": None}
+_PG_LOCK = threading.RLock()
 
 
+def _pg_locked(fn):
+    """Одно соединение на экземпляр, а запросы идут в потоках параллельно:
+    без замка второй поток падает с «cannot be re-entered recursively»."""
+    def run(*args):
+        with _PG_LOCK:
+            return fn(*args)
+    return run
+
+
+
+@_pg_locked
 def _pg_until(uid):
     """Срок подписки из Postgres (таблицу ведёт auth.py)."""
     import psycopg2
@@ -395,6 +407,7 @@ def _may_ask(uid):
     return False
 
 
+@_pg_locked
 def _count_question_pg(d, provider):
     """Вопрос в статистику — в Postgres, рядом с остальной статистикой."""
     import psycopg2
