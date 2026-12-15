@@ -696,10 +696,20 @@ def _log_fail(provider, e, spent):
     """Почему сеть не ответила — в логи Vercel, иначе причину не узнать."""
     detail = ""
     if isinstance(e, urllib.error.HTTPError):
-        try:
-            detail = e.read(300).decode("utf-8", "replace")
-        except Exception:
-            pass
+        # тело ошибки читаем не дольше 2 с: зависшая сеть не должна
+        # съедать время, отведённое запасной
+        box = []
+
+        def read():
+            try:
+                box.append(e.read(300))
+            except Exception:
+                pass
+        t = _th.Thread(target=read, daemon=True)
+        t.start()
+        t.join(2)
+        if box:
+            detail = box[0].decode("utf-8", "replace")
     print("нейросеть %s: %s %s за %.1f с %s" % (
         provider, type(e).__name__, getattr(e, "code", "") or str(e)[:120],
         spent, " ".join(detail.split())[:300]))
