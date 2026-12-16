@@ -17,6 +17,10 @@ KNOWN = ("gemini", "deepseek", "odirouter", "orcarouter")
 _raw = os.environ.get("PAMYATKA_PROVIDER", "").strip().lower()
 PROVIDER = _raw if _raw in KNOWN else "gemini"
 PROVIDER_OK = (not _raw) or (_raw in KNOWN)
+# PAMYATKA_ONLY=deepseek — отвечает только эта сеть: выбор в программе
+# и запасные сети не учитываются
+_only = os.environ.get("PAMYATKA_ONLY", "").strip().lower()
+ONLY = _only if _only in KNOWN else ""
 
 # Ключи можно держать оба сразу — берётся тот, что подходит выбранной
 # сети. Так переключение это одна строчка PAMYATKA_PROVIDER, а не
@@ -779,7 +783,8 @@ class handler(BaseHTTPRequestHandler):
                                         "error": str(e)[:150]})
 
         have = [n for n in KNOWN if key_for(n)]
-        out = {"ok": True, "closed": _CLOSED, "provider": PROVIDER, "key": bool(KEY),
+        out = {"ok": True, "closed": _CLOSED, "provider": PROVIDER, "only": ONLY,
+               "key": bool(KEY),
                "keys": have,
                "key_from": {n: key_source(n) for n in KNOWN
                             if key_for(n)},
@@ -837,9 +842,9 @@ class handler(BaseHTTPRequestHandler):
 
         # сеть выбирает пользователь в программе; чужое значение не берём
         want = (payload.get("provider") or "").strip().lower()
-        provider = want if want in KNOWN else PROVIDER
+        provider = ONLY or (want if want in KNOWN else PROVIDER)
         # программа может попросить конкретную модель у этой сети
-        want_model = (payload.get("model") or "").strip()
+        want_model = "" if ONLY else (payload.get("model") or "").strip()
         key = key_for(provider)
         if not key:
             return self._send(500, {
@@ -849,7 +854,9 @@ class handler(BaseHTTPRequestHandler):
         # порядок обхода: сначала выбранная сеть, затем запасные
         order = [provider] + [n for n in KNOWN
                               if n != provider and key_for(n)]
-        if getattr(_req, "role", "") and "gemini" in order:
+        if ONLY:
+            order = [ONLY]
+        elif getattr(_req, "role", "") and "gemini" in order:
             # длинный разбор (адвокат и т. п.) Gemini успевает, Grok — нет
             order = ["gemini"] + [n for n in order if n != "gemini"]
         answer, used, last = "", provider, None
