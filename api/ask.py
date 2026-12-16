@@ -21,6 +21,8 @@ PROVIDER_OK = (not _raw) or (_raw in KNOWN)
 # и запасные сети не учитываются
 _only = os.environ.get("PAMYATKA_ONLY", "").strip().lower()
 ONLY = _only if _only in KNOWN else ""
+if ONLY:
+    PROVIDER = ONLY
 
 # Ключи можно держать оба сразу — берётся тот, что подходит выбранной
 # сети. Так переключение это одна строчка PAMYATKA_PROVIDER, а не
@@ -598,7 +600,7 @@ def ask_model(question, context, catalog, provider=None, key=None,
     key = key or key_for(provider)
     if want_model:
         models = [want_model]
-    elif MODEL:
+    elif MODEL and not ONLY:
         models = [MODEL]
     else:
         models = models_for(provider, key)
@@ -788,7 +790,7 @@ class handler(BaseHTTPRequestHandler):
                "keys": have,
                "key_from": {n: key_source(n) for n in KNOWN
                             if key_for(n)},
-               "model": MODEL or (models_for(PROVIDER, KEY)[:1] or [""])[0],
+               "model": (MODEL and not ONLY and MODEL) or (models_for(PROVIDER, KEY)[:1] or [""])[0],
                "models": models_for(PROVIDER, KEY) if KEY else [],
                "all": {n: models_for(n, key_for(n)) for n in have}}
         if not PROVIDER_OK:
