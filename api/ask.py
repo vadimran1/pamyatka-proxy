@@ -766,8 +766,8 @@ _CITE = re.compile(
     r"(?<![а-яa-z])(?:" + _CODE.replace("(", "(?P<c1>", 1) +
     r"\s*(?:рф\s*)?" + _MARK + r"?\s*|" + _MARK + r"\s*)"
     r"(?P<l>" + _NUM + r"(?:\s*(?:,|и)\s*" + _NUM + r")*)"
-    r"(?:\s+(?:рф\s+)?" + _CODE.replace("(", "(?P<c2>", 1) +
-    r"(?![а-яa-z]))?")
+    r"(?:[ \t]+(?:рф[ \t]+)?" + _CODE.replace("(", "(?P<c2>", 1) +
+    r"(?![а-яa-z])(?!\s*(?:рф\s*)?" + _MARK + r"?\s*\d))?")
 
 
 def _cited(q, want_doc):
@@ -802,6 +802,14 @@ def kb_search(question, top=KB_TOP, flags=False):
     for k, v in _DOC_HINT:
         if re.search(r"(?<![а-яa-z])" + k, q):
             want_doc = v
+            break
+    # закон, названный в кавычках: «О Правительстве»
+    for name in re.findall(r"[«\"„“]([^»\"“”]{3,80})[»\"“”]", q):
+        name = name.strip()
+        doc = next((a["title"] for a in arts
+                    if name in a["title"].lower().replace("ё", "е")), "")
+        if doc:
+            want_doc = doc
             break
     pairs = _cited(q, want_doc)
     hits = {}
