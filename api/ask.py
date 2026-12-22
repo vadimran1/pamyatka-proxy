@@ -748,7 +748,18 @@ def _expand(question):
     return question + " " + " ".join(extra)
 
 
-def kb_search(question, top=KB_TOP):
+def _in_doc(title, hint):
+    return title.startswith(hint) or (hint[:1] == "«" and hint in title)
+
+
+def _hint_for(code):
+    for k, v in _DOC_HINT:
+        if code.startswith(k):
+            return v
+    return ""
+
+
+def kb_search(question, top=KB_TOP, flags=False):
     kb = _kb_load()
     arts = kb["arts"]
     if not arts:
@@ -759,12 +770,18 @@ def kb_search(question, top=KB_TOP):
         if re.search(r"(?<![а-яa-z])" + k, q):
             want_doc = v
             break
-    nums = set(re.findall(r"(?:ст\.?|статья|статьи|статье|статью|пункт|п\.)"
-                          r"\s*(\d+(?:[.\-]\d+)*)", q))
-    nums |= set(re.findall(r"(?<![\d.])(\d+\.\d+(?:\.\d+)*)(?![\d])", q))
-    nums |= set(re.findall(r"(?<![а-яa-z])(?:ук|коап|упк|пк|тк|бк|ик|пдд|"
-                           r"конституц[а-я]*)\s*(?:рф\s*)?(?:ст\.?\s*)?"
-                           r"(\d+(?:[.\-]\d+)*)", q))
+    # «УК 78», «ПК ст. 12» — номер привязан к своему акту
+    _list = r"(\d+(?:[.\-]\d+)*(?:\s*(?:,|и)\s*\d+(?:[.\-]\d+)*)*)"
+    pairs = {(_hint_for(c), n) for c, ns in re.findall(
+        r"(?<![а-яa-z])(упк|ук|коап|пк|тк|бк|ик|пдд|конституц[а-я]*)\s*"
+        r"(?:рф\s*)?(?:ст\.?|статьи|статья|пункты|пункт|п\.)?\s*" + _list,
+        q) for n in re.findall(r"\d+(?:[.\-]\d+)*", ns)}
+    if not pairs:
+        nums = {n for ns in re.findall(
+            r"(?:ст\.?|статьи|статья|статье|статью|пункты|пункт|п\.)\s*"
+            + _list, q) for n in re.findall(r"\d+(?:[.\-]\d+)*", ns)}
+        nums |= set(re.findall(r"(?<![\d.])(\d+\.\d+(?:\.\d+)*)(?![\d])", q))
+        pairs = {(want_doc, n) for n in nums}
     terms = set(_toks(_expand(question)))
     N, df, avg = len(arts), kb["df"], kb["avg"]
     scored = []
@@ -775,33 +792,38 @@ def kb_search(question, top=KB_TOP):
             if f:
                 idf = math.log(1 + (N - df[w] + 0.5) / (df[w] + 0.5))
                 s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * a["len"] / avg))
-        in_doc = want_doc and (a["title"].startswith(want_doc) or
-                               (want_doc[0] == "«" and want_doc in a["title"]))
-        if a["num"] in nums:
-            s += 25 if (not want_doc or in_doc) else 4
-        if in_doc:
+        asked = any(n == a["num"] and (not d or _in_doc(a["title"], d))
+                    for d, n in pairs)
+        if asked:
+            s += 100
+        if want_doc and _in_doc(a["title"], want_doc):
             s *= 1.4
         if s > 0:
-            scored.append((s, i))
+            scored.append((s, asked, i))
     scored.sort(reverse=True)
-    return [arts[i] for _, i in scored[:top]]
+    out = scored[:max(top, sum(1 for x in scored if x[1]))]
+    return [(arts[i], asked) for _, asked, i in out] if flags \
+        else [arts[i] for _, _, i in out]
 
 
 def kb_context(question):
     """Статьи из актуальной базы целиком — для RMRP."""
     try:
-        found = kb_search(question)
+        found = kb_search(question, flags=True)
     except Exception as e:
         print("поиск по базе: %s %s" % (type(e).__name__, str(e)[:120]))
         return ""
+    # статьи, названные по номеру, влезают все, хоть и с обрезкой
+    asked = sum(1 for _, x in found if x)
+    cap_asked = max(1500, KB_CHARS // max(1, asked))
     out, size = [], 0
-    for a in found:
+    for a, is_asked in found:
         head = ("%s, п. %s" if a["rules"] else "%s ст. %s") % (a["doc"],
                                                               a["num"])
         if a["name"] and not a["rules"]:
             head += " «%s»" % a["name"]
-        block = head + "\n" + a["text"][:6000]
-        if size + len(block) > KB_CHARS:
+        block = head + "\n" + a["text"][:cap_asked if is_asked else 6000]
+        if size + len(block) > KB_CHARS and not is_asked:
             continue
         out.append(block)
         size += len(block)
