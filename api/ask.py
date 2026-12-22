@@ -749,6 +749,8 @@ def _expand(question):
 
 
 def _in_doc(title, hint):
+    if hint[:1] == "=":
+        return title == hint[1:]
     return title.startswith(hint) or (hint[:1] == "«" and hint in title)
 
 
@@ -770,19 +772,23 @@ _CITE = re.compile(
     r"(?![а-яa-z])(?!\s*(?:рф\s*)?" + _MARK + r"?\s*\d))?")
 
 
-def _cited(q, want_doc):
+def _cited(q, want_doc, named=()):
     """Номера статей из вопроса, каждый со своим актом: «УК ст. 11 и
     ст. 78», «ст. 11 УК и ст. 12 ПК», «4.7.1». Акт не назван — ("", номер)."""
     codes = [(m.end(), _hint_for(m.group(1))) for m in
              re.finditer(r"(?<![а-яa-z])" + _CODE + r"(?![а-яa-z])", q)]
+    codes = sorted(codes + [(e, h) for _, e, h in named])
     pairs, used = set(), []
     for m in _CITE.finditer(q):
         c = m.group("c1") or m.group("c2")
         if c:
             d = _hint_for(c)
         else:
+            after = [h for b, _, h in named if b >= m.end() and re.fullmatch(
+                r"\s*(?:(?:федерального|конституционного|закона|кодекса|правил|"
+                r"фкз|фз)\s*)*", q[m.end():b])]
             before = [h for e, h in codes if e <= m.start()]
-            d = before[-1] if before else want_doc
+            d = after[0] if after else before[-1] if before else want_doc
         for n in re.findall(_NUM, m.group("l")):
             pairs.add((d, n))
         used.append((m.start(), m.end()))
@@ -803,15 +809,21 @@ def kb_search(question, top=KB_TOP, flags=False):
         if re.search(r"(?<![а-яa-z])" + k, q):
             want_doc = v
             break
-    # закон, названный в кавычках: «О Правительстве»
-    for name in re.findall(r"[«\"„“]([^»\"“”]{3,80})[»\"“”]", q):
-        name = name.strip()
-        doc = next((a["title"] for a in arts
-                    if name in a["title"].lower().replace("ё", "е")), "")
-        if doc:
-            want_doc = doc
-            break
-    pairs = _cited(q, want_doc)
+    # акт, названный в кавычках: «О Правительстве», «Правила войны»
+    titles = list(dict.fromkeys(a["title"] for a in arts))
+    low = [t.lower().replace("ё", "е") for t in titles]
+    named = []
+    for m in re.finditer(r"[«\"„“]([^»\"“”]{3,80})[»\"“”]", q):
+        name = m.group(1).strip()
+        i = next((i for i, t in enumerate(low)
+                  if t == name or "«" + name + "»" in t), None)
+        if i is None:
+            i = next((i for i, t in enumerate(low) if name in t), None)
+        if i is not None:
+            named.append((m.start(), m.end(), "=" + titles[i]))
+    if named:
+        want_doc = named[0][2]
+    pairs = _cited(q, want_doc, named)
     hits = {}
     for d, n in pairs:
         if not d:
