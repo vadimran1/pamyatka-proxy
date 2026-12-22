@@ -789,7 +789,8 @@ def _cited(q, want_doc, named=()):
                 r"[^\S\n]*(?:(?:федерального|конституционного|закона|кодекса|"
                 r"правил|фкз|фз)\s*)*", q[m.end():b])]
             before = [h for e, h in codes if e <= m.start() and not any(
-                x < e <= y <= m.start() and q[y:m.start()].strip()
+                x < e <= y <= m.start() and (q[y:m.start()].strip() or re.match(
+                    r"\(\s*(?:а\s+)?(?:не|кроме)(?![а-я])", q[x:]))
                 for x, y in asides)]
             d = after[0] if after else before[-1] if before else want_doc
         for n in re.findall(_NUM, m.group("l")):
