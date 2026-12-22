@@ -778,6 +778,7 @@ def _cited(q, want_doc, named=()):
     codes = [(m.end(), _hint_for(m.group(1))) for m in
              re.finditer(r"(?<![а-яa-z])" + _CODE + r"(?![а-яa-z])", q)]
     codes = sorted(codes + [(e, h) for _, e, h in named])
+    asides = [(m.start(), m.end()) for m in re.finditer(r"\([^()]*\)", q)]
     pairs, used = set(), []
     for m in _CITE.finditer(q):
         c = m.group("c1") or m.group("c2")
@@ -785,9 +786,10 @@ def _cited(q, want_doc, named=()):
             d = _hint_for(c)
         else:
             after = [h for b, _, h in named if b >= m.end() and re.fullmatch(
-                r"\s*(?:(?:федерального|конституционного|закона|кодекса|правил|"
-                r"фкз|фз)\s*)*", q[m.end():b])]
-            before = [h for e, h in codes if e <= m.start()]
+                r"[ \t]*(?:(?:федерального|конституционного|закона|кодекса|"
+                r"правил|фкз|фз)[ \t]*)*", q[m.end():b])]
+            before = [h for e, h in codes if e <= m.start() and not any(
+                x < e <= y <= m.start() for x, y in asides)]
             d = after[0] if after else before[-1] if before else want_doc
         for n in re.findall(_NUM, m.group("l")):
             pairs.add((d, n))
