@@ -772,11 +772,17 @@ _CITE = re.compile(
     r"(?![а-яa-z])(?!\s*(?:рф\s*)?" + _MARK + r"?\s*\d))?")
 
 
+def _negated(q, pos):
+    """Акт назван с отрицанием: «не УК», «а не КоАП», «кроме ПК»."""
+    return re.search(r"(?<![а-яa-z])(?:не|кроме)\s*$", q[max(0, pos - 8):pos])
+
+
 def _cited(q, want_doc, named=()):
     """Номера статей из вопроса, каждый со своим актом: «УК ст. 11 и
     ст. 78», «ст. 11 УК и ст. 12 ПК», «4.7.1». Акт не назван — ("", номер)."""
     codes = [(m.end(), _hint_for(m.group(1))) for m in
-             re.finditer(r"(?<![а-яa-z])" + _CODE + r"(?![а-яa-z])", q)]
+             re.finditer(r"(?<![а-яa-z])" + _CODE + r"(?![а-яa-z])", q)
+             if not _negated(q, m.start())]
     codes = sorted(codes + [(e, h) for _, e, h in named])
     asides = [(m.start(), m.end()) for m in re.finditer(r"\([^()]*\)", q)]
     pairs, used = set(), []
@@ -789,8 +795,7 @@ def _cited(q, want_doc, named=()):
                 r"[^\S\n]*(?:(?:федерального|конституционного|закона|кодекса|"
                 r"правил|фкз|фз)\s*)*", q[m.end():b])]
             before = [h for e, h in codes if e <= m.start() and not any(
-                x < e <= y <= m.start() and (q[y:m.start()].strip() or re.match(
-                    r"\(\s*(?:а\s+)?(?:не|кроме)(?![а-я])", q[x:]))
+                x < e <= y <= m.start() and q[y:m.start()].strip()
                 for x, y in asides)]
             d = after[0] if after else before[-1] if before else want_doc
         for n in re.findall(_NUM, m.group("l")):
@@ -810,7 +815,8 @@ def kb_search(question, top=KB_TOP, flags=False):
     q = question.lower().replace("ё", "е")
     want_doc = ""
     for k, v in _DOC_HINT:
-        if re.search(r"(?<![а-яa-z])" + k, q):
+        if any(not _negated(q, m.start()) for m in
+               re.finditer(r"(?<![а-яa-z])" + k, q)):
             want_doc = v
             break
     # акт, названный в кавычках: «О Правительстве», «Правила войны»
