@@ -759,6 +759,39 @@ def _hint_for(code):
     return ""
 
 
+_CODE = r"(упк|ук|коап|пк|тк|бк|ик|пдд|конституц[а-я]*)"
+_MARK = r"(?:статьи|статья|статье|статью|пункты|пункт|п\.|ст\.?)"
+_NUM = r"\d+(?:[.\-]\d+)*"
+_CITE = re.compile(
+    r"(?<![а-яa-z])(?:" + _CODE.replace("(", "(?P<c1>", 1) +
+    r"\s*(?:рф\s*)?" + _MARK + r"?\s*|" + _MARK + r"\s*)"
+    r"(?P<l>" + _NUM + r"(?:\s*(?:,|и)\s*" + _NUM + r")*)"
+    r"(?:\s+(?:рф\s+)?" + _CODE.replace("(", "(?P<c2>", 1) +
+    r"(?![а-яa-z]))?")
+
+
+def _cited(q, want_doc):
+    """Номера статей из вопроса, каждый со своим актом: «УК ст. 11 и
+    ст. 78», «ст. 11 УК и ст. 12 ПК», «4.7.1». Акт не назван — ("", номер)."""
+    codes = [(m.end(), _hint_for(m.group(1))) for m in
+             re.finditer(r"(?<![а-яa-z])" + _CODE + r"(?![а-яa-z])", q)]
+    pairs, used = set(), []
+    for m in _CITE.finditer(q):
+        c = m.group("c1") or m.group("c2")
+        if c:
+            d = _hint_for(c)
+        else:
+            before = [h for e, h in codes if e <= m.start()]
+            d = before[-1] if before else want_doc
+        for n in re.findall(_NUM, m.group("l")):
+            pairs.add((d, n))
+        used.append((m.start(), m.end()))
+    for m in re.finditer(r"(?<![\d.])(\d+\.\d+(?:\.\d+)*)(?![\d])", q):
+        if not any(a <= m.start() < b for a, b in used):
+            pairs.add((want_doc, m.group(1)))
+    return pairs
+
+
 def kb_search(question, top=KB_TOP, flags=False):
     kb = _kb_load()
     arts = kb["arts"]
@@ -770,18 +803,11 @@ def kb_search(question, top=KB_TOP, flags=False):
         if re.search(r"(?<![а-яa-z])" + k, q):
             want_doc = v
             break
-    # «УК 78», «ПК ст. 12» — номер привязан к своему акту
-    _list = r"(\d+(?:[.\-]\d+)*(?:\s*(?:,|и)\s*\d+(?:[.\-]\d+)*)*)"
-    pairs = {(_hint_for(c), n) for c, ns in re.findall(
-        r"(?<![а-яa-z])(упк|ук|коап|пк|тк|бк|ик|пдд|конституц[а-я]*)\s*"
-        r"(?:рф\s*)?(?:ст\.?|статьи|статья|пункты|пункт|п\.)?\s*" + _list,
-        q) for n in re.findall(r"\d+(?:[.\-]\d+)*", ns)}
-    if not pairs:
-        nums = {n for ns in re.findall(
-            r"(?:ст\.?|статьи|статья|статье|статью|пункты|пункт|п\.)\s*"
-            + _list, q) for n in re.findall(r"\d+(?:[.\-]\d+)*", ns)}
-        nums |= set(re.findall(r"(?<![\d.])(\d+\.\d+(?:\.\d+)*)(?![\d])", q))
-        pairs = {(want_doc, n) for n in nums}
+    pairs = _cited(q, want_doc)
+    hits = {}
+    for d, n in pairs:
+        if not d:
+            hits[n] = sum(1 for a in arts if a["num"] == n)
     terms = set(_toks(_expand(question)))
     N, df, avg = len(arts), kb["df"], kb["avg"]
     scored = []
@@ -792,10 +818,13 @@ def kb_search(question, top=KB_TOP, flags=False):
             if f:
                 idf = math.log(1 + (N - df[w] + 0.5) / (df[w] + 0.5))
                 s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * a["len"] / avg))
-        asked = any(n == a["num"] and (not d or _in_doc(a["title"], d))
-                    for d, n in pairs)
+        hit = [(d, n) for d, n in pairs if n == a["num"] and
+               (not d or _in_doc(a["title"], d))]
+        asked = any(d or hits.get(n, 0) <= 3 for d, n in hit)
         if asked:
             s += 100
+        elif hit:
+            s += 25
         if want_doc and _in_doc(a["title"], want_doc):
             s *= 1.4
         if s > 0:
@@ -814,7 +843,7 @@ def kb_context(question):
         print("поиск по базе: %s %s" % (type(e).__name__, str(e)[:120]))
         return ""
     # статьи, названные по номеру, влезают все, хоть и с обрезкой
-    asked = sum(1 for _, x in found if x)
+    asked = min(6, sum(1 for _, x in found if x))
     cap_asked = max(1500, KB_CHARS // max(1, asked))
     out, size = [], 0
     for a, is_asked in found:
@@ -823,8 +852,10 @@ def kb_context(question):
         if a["name"] and not a["rules"]:
             head += " «%s»" % a["name"]
         block = head + "\n" + a["text"][:cap_asked if is_asked else 6000]
-        if size + len(block) > KB_CHARS and not is_asked:
+        if size + len(block) > KB_CHARS and not (is_asked and asked > 0):
             continue
+        if is_asked:
+            asked -= 1
         out.append(block)
         size += len(block)
     return "\n---\n".join(out)
