@@ -67,7 +67,7 @@ UA = "PamyatkaAuth/1.0 (+https://pamyatka-proxy.vercel.app)"
 # PAMYATKA_CLOSED=1 в переменных Vercel.
 CLOSED = os.environ.get("PAMYATKA_CLOSED", "0").strip() in ("1", "yes", "true")
 CLOSED_TITLE = "Проект закрыт"
-CLOSED_TEXT = ("Памятка RMRP больше не развивается: вход, скачивание, "
+CLOSED_TEXT = ("Onyx больше не развивается: вход, скачивание, "
                "подписка и нейросети отключены. Спасибо всем, кто пользовался!")
 ADMINS = {x.strip() for x in
           os.environ.get("PAMYATKA_ADMIN_IDS", "").split(",") if x.strip()}
@@ -623,7 +623,7 @@ def new_order(uid):
         raise ValueError("слишком много попыток оплаты — подождите час")
     r = platega("POST", "/v2/transaction/process", {
         "paymentDetails": {"amount": PRICE, "currency": "RUB"},
-        "description": "Памятка RMRP: подписка на нейросети, %d дней" % DAYS,
+        "description": "Onyx: подписка на нейросети, %d дней" % DAYS,
         "return": BASE + "/auth?step=paid&o=" + oid,
         "failedUrl": BASE + "/auth?step=payfail",
         "payload": "pm1:" + uid,
@@ -752,7 +752,7 @@ def handle_yoomoney(f):
 
 
 PAY_PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8">
-<title>Памятка RMRP — подписка</title>
+<title>Onyx — подписка</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;
 background:#0b0f17;color:#eef2f8;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
 .c{max-width:28rem;padding:2rem 2.2rem;border-radius:1.2rem;text-align:center;
@@ -763,7 +763,7 @@ border-radius:.8rem;padding:.75rem 1.2rem;margin:.35rem;cursor:pointer;
 color:#fff;background:linear-gradient(135deg,#5b9dff,#7b6bff)}
 button.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}</style>
 <div class="c"><h1>Подписка на нейросети</h1>
-<p>Gemini и Grok в помощнике Памятки на {days} дней.</p>
+<p>DeepSeek в помощнике Onyx на {days} дней.</p>
 <div class="p">{price} ₽</div>
 <form method="POST" action="https://yoomoney.ru/quickpay/confirm">
 <input type="hidden" name="receiver" value="{wallet}">
@@ -774,7 +774,7 @@ button.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}</st
 <button name="paymentType" value="AC">Оплатить картой</button>
 <button class="w" name="paymentType" value="PC">Кошельком ЮMoney</button>
 </form>
-<p><small>Discord ID: {uid}. После оплаты вернитесь в Памятку —
+<p><small>Discord ID: {uid}. После оплаты вернитесь в Onyx —
 подписка включится в течение минуты.</small></p></div></html>"""
 
 
@@ -987,7 +987,7 @@ def profile_from_code(code):
 
 # ---------------------------------------------------------------- страница ---
 PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8">
-<title>Памятка RMRP — вход</title>
+<title>Onyx — вход</title>
 <style>body{margin:0;height:100vh;display:grid;place-items:center;
 background:#0b0f17;color:#eef2f8;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
 .c{max-width:30rem;padding:2rem 2.2rem;border-radius:1.2rem;text-align:center;
@@ -1418,16 +1418,16 @@ class handler(BaseHTTPRequestHandler):
             if res in ("ok", "duplicate") and until:
                 return self._html(200, "Подписка включена",
                                   "Нейросети доступны до %s. Вернитесь в "
-                                  "Памятку — вкладку можно закрыть." % _date(until))
+                                  "Onyx — вкладку можно закрыть." % _date(until))
             return self._html(200, "Спасибо за оплату",
                               "Как только платёж подтвердится, подписка "
                               "включится сама — обычно за минуту. Вернитесь "
-                              "в Памятку, вкладку можно закрыть.")
+                              "в Onyx, вкладку можно закрыть.")
 
         if step == "payfail":
             return self._html(200, "Оплата не прошла",
                               "Деньги не списаны. Можно попробовать ещё раз "
-                              "из Памятки.")
+                              "из Onyx.")
 
         if not ready:
             return self._html(503, "Вход ещё не настроен",

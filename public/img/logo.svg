@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill-rule="evenodd">
+  <defs>
+    <linearGradient id="edge" x1="0" y1="0" x2=".55" y2="1">
+      <stop offset="0" stop-color="#5b9dff"/>
+      <stop offset=".6" stop-color="#42367f"/>
+      <stop offset="1" stop-color="#070b16"/>
+    </linearGradient>
+    <linearGradient id="base" x1=".17" y1="0" x2=".76" y2="1">
+      <stop offset="0" stop-color="#192b49"/>
+      <stop offset=".48" stop-color="#14152d"/>
+      <stop offset="1" stop-color="#04060c"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" y1=".16" x2="1" y2=".86">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset=".34" stop-color="#d6e6ff"/>
+      <stop offset=".67" stop-color="#698eff"/>
+      <stop offset="1" stop-color="#e2daff"/>
+    </linearGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2=".9" y2=".45">
+      <stop offset="0" stop-color="#cee2ff"/>
+      <stop offset="1" stop-color="#8a6bff"/>
+    </linearGradient>
+    <linearGradient id="wall" x1=".5" y1="0" x2=".5" y2="1">
+      <stop offset="0" stop-color="#deebff"/>
+      <stop offset=".5" stop-color="#5b9dff"/>
+      <stop offset="1" stop-color="#634eb9"/>
+    </linearGradient>
+    <linearGradient id="hands" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6f0ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#edge)" d="M305 0H719Q1024 0 1024 305V719Q1024 1024 719 1024H305Q0 1024 0 719V305Q0 0 305 0Z"/>
+  <path fill="url(#base)" d="M305 4H719Q1020 4 1020 305V719Q1020 1020 719 1020H305Q4 1020 4 719V305Q4 4 305 4Z"/>
+  <path fill="url(#silver)" d="M512 100L532 148L585 152L544 186L556 237L512 209L468 237L480 186L439 152L492 148Z"/>
+  <path fill="url(#silver)" d="M512 242L622 434H402Z"/>
+  <path fill="url(#shade)" d="M512 242L622 434H512Z"/>
+  <path fill="url(#silver)" d="M386 518L415 456H609L638 518H588V501Q572 462 556 501V518H531V494Q512 449 493 494V518H468V501Q452 462 436 501V518Z"/>
+  <path fill="url(#wall)" d="M143 819V659L175 680L207 659V716H235V626L267 647L299 626V680H346V819Z M881 819V659L849 680L817 659V716H789V626L757 647L725 626V680H678V819Z"/>
+  <path fill="url(#silver)" d="M350 540H674L651 580V819H567V799Q567 751 512 729Q457 751 457 799V819H373V580Z M512 563A76 76 0 1 0 512 715A76 76 0 1 0 512 563Z"/>
+  <path fill="url(#hands)" d="M500 597A12 12 0 0 1 524 597V633L550 648A12 12 0 0 1 538 669L506 651Q500 648 500 639Z"/>
+</svg>
