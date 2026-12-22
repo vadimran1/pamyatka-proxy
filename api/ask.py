@@ -786,10 +786,11 @@ def _cited(q, want_doc, named=()):
             d = _hint_for(c)
         else:
             after = [h for b, _, h in named if b >= m.end() and re.fullmatch(
-                r"[ \t]*(?:(?:федерального|конституционного|закона|кодекса|"
-                r"правил|фкз|фз)[ \t]*)*", q[m.end():b])]
+                r"[^\S\n]*(?:(?:федерального|конституционного|закона|кодекса|"
+                r"правил|фкз|фз)\s*)*", q[m.end():b])]
             before = [h for e, h in codes if e <= m.start() and not any(
-                x < e <= y <= m.start() for x, y in asides)]
+                x < e <= y <= m.start() and q[y:m.start()].strip()
+                for x, y in asides)]
             d = after[0] if after else before[-1] if before else want_doc
         for n in re.findall(_NUM, m.group("l")):
             pairs.add((d, n))
