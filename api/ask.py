@@ -649,7 +649,7 @@ SLANG = {
 _DOC_HINT = (("упк", "Уголовно-процессуальный"), ("ук", "Уголовный Кодекс"),
              ("коап", "Кодекс об административных"),
              ("пк", "Процессуальный Кодекс"), ("тк", "Трудовой"),
-             ("конститу", "Конституция"), ("пдд", "Правила дорожного"),
+             ("конститу", "Конституция"), ("пдд", "«Правила дорожного"),
              ("правил", "Правила"), ("бк", "Бюджетный"),
              ("ик", "Избирательный"))
 _WORD = re.compile(r"[a-zа-я0-9]+")
@@ -762,6 +762,9 @@ def kb_search(question, top=KB_TOP):
     nums = set(re.findall(r"(?:ст\.?|статья|статьи|статье|статью|пункт|п\.)"
                           r"\s*(\d+(?:[.\-]\d+)*)", q))
     nums |= set(re.findall(r"(?<![\d.])(\d+\.\d+(?:\.\d+)*)(?![\d])", q))
+    nums |= set(re.findall(r"(?<![а-яa-z])(?:ук|коап|упк|пк|тк|бк|ик|пдд|"
+                           r"конституц[а-я]*)\s*(?:рф\s*)?(?:ст\.?\s*)?"
+                           r"(\d+(?:[.\-]\d+)*)", q))
     terms = set(_toks(_expand(question)))
     N, df, avg = len(arts), kb["df"], kb["avg"]
     scored = []
@@ -772,9 +775,11 @@ def kb_search(question, top=KB_TOP):
             if f:
                 idf = math.log(1 + (N - df[w] + 0.5) / (df[w] + 0.5))
                 s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * a["len"] / avg))
+        in_doc = want_doc and (a["title"].startswith(want_doc) or
+                               (want_doc[0] == "«" and want_doc in a["title"]))
         if a["num"] in nums:
-            s += 25 if (not want_doc or a["title"].startswith(want_doc)) else 4
-        if want_doc and a["title"].startswith(want_doc):
+            s += 25 if (not want_doc or in_doc) else 4
+        if in_doc:
             s *= 1.4
         if s > 0:
             scored.append((s, i))
@@ -795,9 +800,9 @@ def kb_context(question):
                                                               a["num"])
         if a["name"] and not a["rules"]:
             head += " «%s»" % a["name"]
-        block = head + "\n" + a["text"][:2500]
+        block = head + "\n" + a["text"][:6000]
         if size + len(block) > KB_CHARS:
-            break
+            continue
         out.append(block)
         size += len(block)
     return "\n---\n".join(out)
