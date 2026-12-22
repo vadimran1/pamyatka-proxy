@@ -6,7 +6,7 @@ ai.py, потом пересоберите.
 
 Ключ лежит в переменных окружения Vercel, в программе его нет.
 """
-import os, re, json, time, urllib.request, urllib.error, threading
+import os, re, json, math, time, urllib.request, urllib.error, threading
 from http.server import BaseHTTPRequestHandler
 
 KNOWN = ("gemini", "deepseek", "odirouter", "orcarouter")
@@ -486,6 +486,10 @@ SYSTEM = """Ты — помощник сотрудника по законода
 реальные статьи, сроки и суммы.
 
 ЧТО ТЕБЕ ДАЮТ
+0. СТАТЬИ ИЗ АКТУАЛЬНОЙ БАЗЫ — полные тексты статей законов и пунктов
+   правил проекта, которые сервер подобрал под вопрос. Они сверены с
+   форумом и самые свежие: если каталог или выдержки с ними расходятся,
+   верь им.
 1. КАТАЛОГ — полный список всех статей законки: акт, номер, название
    и наказание, если оно есть. Это исчерпывающий перечень: других
    статей не существует.
@@ -493,7 +497,7 @@ SYSTEM = """Ты — помощник сотрудника по законода
    вопросу. Поиск часто промахивается.
 
 КАК ИСКАТЬ ОТВЕТ
-Сначала посмотри ВЫДЕРЖКИ. Если там нет подходящей статьи — ищи по
+Сначала посмотри СТАТЬИ ИЗ АКТУАЛЬНОЙ БАЗЫ, потом ВЫДЕРЖКИ. Если там нет подходящей статьи — ищи по
 КАТАЛОГУ по названию: вопрос про угон ищи среди статей со словом
 «завладение» и «угон», про драку — «побои», «причинение вреда».
 Не хватайся за первую статью из выдержек, если она явно не про то.
@@ -504,12 +508,15 @@ SYSTEM = """Ты — помощник сотрудника по законода
 ЧЕГО НЕЛЬЗЯ ДЕЛАТЬ
 - придумывать номера статей, сроки, размеры штрафов и наказаний
 - брать цифры «по памяти» — только из КАТАЛОГА или ВЫДЕРЖЕК
-- ссылаться на статью, которой нет в КАТАЛОГЕ
+- ссылаться на статью, которой нет ни в КАТАЛОГЕ, ни в СТАТЬЯХ ИЗ БАЗЫ
+- путать законы и правила проекта: в правилах проекта наказание в
+  квадратных скобках или после «→» (Demorgan, Warn, Ban, мут) — это
+  наказание от администрации игроку, а не игровой срок по УК или КоАП
 Если подходящей статьи нет нигде — прямо скажи: «В загруженной законке
 такого нет», и предложи, как переформулировать.
 
 Если статья нашлась в КАТАЛОГЕ, но её подробного текста нет в
-ВЫДЕРЖКАХ — отвечай по строке каталога: название и наказание оттуда
+ВЫДЕРЖКАХ и СТАТЬЯХ ИЗ БАЗЫ — отвечай по строке каталога: название и наказание оттуда
 достоверны. Не додумывай детали состава, которых не видишь.
 
 КАК ОТВЕЧАТЬ
@@ -518,8 +525,10 @@ SYSTEM = """Ты — помощник сотрудника по законода
    валюта и единицы ровно как в законке.
 2. Пояснение — только если без него ответ непонятен: одно короткое
    предложение. Не объясняй очевидное и не повторяй название статьи.
-3. В конце строка «Источник: УК ст. 47» — акт и номер ровно так, как
-   они написаны в КАТАЛОГЕ. Если источников несколько, перечисли их.
+3. В конце строка «Источник: УК ст. 47» или «Правила проекта п. 4.7.1» —
+   акт и номер ровно так, как они написаны в СТАТЬЯХ ИЗ БАЗЫ или в
+   КАТАЛОГЕ. Если ситуацию покрывают несколько статей или пунктов,
+   назови главные (до трёх) и перечисли их в источнике.
 
 СТИЛЬ
 Живой русский язык, без канцелярита и без воды. Не пересказывай
@@ -583,6 +592,310 @@ def _post(url, payload, headers):
         return json.loads(r.read().decode("utf-8"))
 
 
+# Своя база законов на сервере. Программа присылает только то, что нашёл
+# её поиск, и каталог с обрезанными названиями — по нему модель часто
+# «не знает» нужную статью. Поэтому сервер сам держит актуальную законку
+# (тот же zakonka.json, что качает программа) и подбирает статьи целиком.
+KB_URL = os.environ.get(
+    "PAMYATKA_KB_URL",
+    "https://raw.githubusercontent.com/vadimran1/RMRP/main/zakonka.json")
+KB_TTL = 3600
+KB_CACHE = "/tmp/pamyatka-zakonka.json"
+KB_TOP = 8
+KB_CHARS = 14000
+_kb = {"at": 0, "arts": None, "df": None, "avg": 1.0}
+_kb_lock = _th.Lock()
+
+# как говорят в игре -> как написано в законах и правилах
+SLANG = {
+    "угон": "завладение транспортным средством угон",
+    "угна": "завладение транспортным средством угон",
+    "тачк": "транспортным средством автомобиль",
+    "машин": "транспортным средством автомобиль",
+    "драк": "побои вред здоровью",
+    "избил": "побои вред здоровью",
+    "ударил": "побои вред здоровью",
+    "убил": "убийство",
+    "грохнул": "убийство",
+    "дм": "dm убийство без причины",
+    "рк": "rk",
+    "пг": "pg",
+    "мг": "mg metagaming",
+    "дб": "db",
+    "нрп": "nrp",
+    "ск": "следственный комитет",
+    "фсб": "федеральной службы безопасности",
+    "мвд": "полиция",
+    "гибдд": "дорожного движения",
+    "дпс": "дорожного движения",
+    "мент": "сотрудник полиции",
+    "ствол": "оружие",
+    "пушк": "оружие",
+    "нарк": "наркотических средств",
+    "бабк": "денежных средств",
+    "взятк": "взятка",
+    "бан": "ban",
+    "варн": "warn",
+    "деморган": "demorgan",
+    "деморг": "demorgan",
+    "админ": "администратор",
+    "кпз": "задержание задержанного срок задержания",
+    "без прав": "водительского удостоверения",
+    "запрос": "адвокатский запрос",
+    "крайм": "криминальных организаций",
+    "гос": "государственных организаций",
+    "госник": "сотрудник государственной организации",
+}
+_DOC_HINT = (("упк", "Уголовно-процессуальный"), ("ук", "Уголовный Кодекс"),
+             ("коап", "Кодекс об административных"),
+             ("пк", "Процессуальный Кодекс"), ("тк", "Трудовой"),
+             ("конститу", "Конституция"), ("пдд", "«Правила дорожного"),
+             ("правил", "Правила"), ("бк", "Бюджетный"),
+             ("ик", "Избирательный"))
+_WORD = re.compile(r"[a-zа-я0-9]+")
+_STOP = set("и в во не на что как за по с со к ко а но или ли же бы "
+            "будет быть если это то от до из у о об мне меня я ты он она "
+            "мы вы они его ее их какой какая какие какое сколько можно "
+            "ли ещё еще там тут так где когда почему зачем нужно надо "
+            "есть было был была".split())
+
+
+def _stem(w):
+    return w if len(w) <= 5 else w[:max(5, len(w) - 3)]
+
+
+def _toks(text):
+    out = []
+    for w in _WORD.findall(text.lower().replace("ё", "е")):
+        if w not in _STOP:
+            out.append(_stem(w))
+    return out
+
+
+def _short_doc(title):
+    t = " ".join(title.split())
+    for k, v in (("Уголовно-процессуальный", "УПК"), ("Уголовный", "УК"),
+                 ("Кодекс об административных", "КоАП"),
+                 ("Процессуальный", "ПК"), ("Трудовой", "ТК"),
+                 ("Бюджетный", "БК"), ("Избирательный", "ИК")):
+        if t.startswith(k):
+            return v
+    t = t.replace("Федеральный конституционный закон", "ФКЗ")
+    t = t.replace("Федеральный закон", "ФЗ").replace("Федеральный Закон", "ФЗ")
+    t = t.replace("Российской Федерации", "РФ")
+    return re.sub(r"\s*№.*$", "", t).strip()
+
+
+def _kb_raw():
+    try:
+        if time.time() - os.path.getmtime(KB_CACHE) < KB_TTL:
+            with open(KB_CACHE, "rb") as f:
+                return f.read()
+    except OSError:
+        pass
+    try:
+        req = urllib.request.Request(KB_URL,
+                                     headers={"User-Agent": "PamyatkaProxy"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            raw = r.read()
+        json.loads(raw.decode("utf-8"))
+        with open(KB_CACHE, "wb") as f:
+            f.write(raw)
+        return raw
+    except Exception as e:
+        print("база законов: %s %s" % (type(e).__name__, str(e)[:120]))
+        try:
+            with open(KB_CACHE, "rb") as f:     # хоть старая, чем никакой
+                return f.read()
+        except OSError:
+            return None
+
+
+def _kb_load():
+    with _kb_lock:
+        if _kb["arts"] is not None and time.time() - _kb["at"] < KB_TTL:
+            return _kb
+        raw = _kb_raw()
+        if raw is None:
+            return _kb
+        arts, df = [], {}
+        for d in json.loads(raw.decode("utf-8")).get("docs", []):
+            doc = _short_doc(d.get("title", ""))
+            rules = d.get("kind") == "rules"
+            for a in d.get("articles", []):
+                body = a.get("full") or a.get("short") or []
+                text = "\n".join(body)
+                tf = {}
+                for w in _toks(a.get("title", "")) * 3 + _toks(doc) + \
+                        _toks(text) + _toks(a.get("glava", "")):
+                    tf[w] = tf.get(w, 0) + 1
+                n = sum(tf.values()) or 1
+                for w in tf:
+                    df[w] = df.get(w, 0) + 1
+                arts.append({"doc": doc, "title": d.get("title", ""),
+                             "rules": rules, "num": str(a.get("num", "")),
+                             "name": a.get("title", ""), "text": text,
+                             "tf": tf, "len": n})
+        _kb.update(at=time.time(), arts=arts, df=df,
+                   avg=sum(a["len"] for a in arts) / max(1, len(arts)))
+        return _kb
+
+
+def _expand(question):
+    q = question.lower().replace("ё", "е")
+    extra = [v for k, v in SLANG.items()
+             if re.search(r"(?<![а-яa-z])" + k, q)]
+    return question + " " + " ".join(extra)
+
+
+def _in_doc(title, hint):
+    if hint[:1] == "=":
+        return title == hint[1:]
+    return title.startswith(hint) or (hint[:1] == "«" and hint in title)
+
+
+def _hint_for(code):
+    for k, v in _DOC_HINT:
+        if code.startswith(k):
+            return v
+    return ""
+
+
+_CODE = r"(упк|ук|коап|пк|тк|бк|ик|пдд|конституц[а-я]*)"
+_MARK = r"(?:статьи|статья|статье|статью|пункты|пункт|п\.|ст\.?)"
+_NUM = r"\d+(?:[.\-]\d+)*"
+_CITE = re.compile(
+    r"(?<![а-яa-z])(?:" + _CODE.replace("(", "(?P<c1>", 1) +
+    r"\s*(?:рф\s*)?" + _MARK + r"?\s*|" + _MARK + r"\s*)"
+    r"(?P<l>" + _NUM + r"(?:\s*(?:,|и)\s*" + _NUM + r")*)"
+    r"(?:[ \t]+(?:рф[ \t]+)?" + _CODE.replace("(", "(?P<c2>", 1) +
+    r"(?![а-яa-z])(?!\s*(?:рф\s*)?" + _MARK + r"?\s*\d))?")
+
+
+def _negated(q, pos):
+    """Акт назван с отрицанием: «не УК», «а не КоАП», «кроме ПК»."""
+    return re.search(r"(?<![а-яa-z])(?:не|кроме)\s*$", q[max(0, pos - 8):pos])
+
+
+def _cited(q, want_doc, named=()):
+    """Номера статей из вопроса, каждый со своим актом: «УК ст. 11 и
+    ст. 78», «ст. 11 УК и ст. 12 ПК», «4.7.1». Акт не назван — ("", номер)."""
+    codes = [(m.end(), _hint_for(m.group(1))) for m in
+             re.finditer(r"(?<![а-яa-z])" + _CODE + r"(?![а-яa-z])", q)
+             if not _negated(q, m.start())]
+    codes = sorted(codes + [(e, h) for _, e, h in named])
+    asides = [(m.start(), m.end()) for m in re.finditer(r"\([^()]*\)", q)]
+    pairs, used = set(), []
+    for m in _CITE.finditer(q):
+        c = m.group("c1") or m.group("c2")
+        if c:
+            d = _hint_for(c)
+        else:
+            after = [h for b, _, h in named if b >= m.end() and re.fullmatch(
+                r"[^\S\n]*(?:(?:федерального|конституционного|закона|кодекса|"
+                r"правил|фкз|фз)\s*)*", q[m.end():b])]
+            before = [h for e, h in codes if e <= m.start() and not any(
+                x < e <= y <= m.start() and q[y:m.start()].strip()
+                for x, y in asides)]
+            d = after[0] if after else before[-1] if before else want_doc
+        for n in re.findall(_NUM, m.group("l")):
+            pairs.add((d, n))
+        used.append((m.start(), m.end()))
+    for m in re.finditer(r"(?<![\d.])(\d+\.\d+(?:\.\d+)*)(?![\d])", q):
+        if not any(a <= m.start() < b for a, b in used):
+            pairs.add((want_doc, m.group(1)))
+    return pairs
+
+
+def kb_search(question, top=KB_TOP, flags=False):
+    kb = _kb_load()
+    arts = kb["arts"]
+    if not arts:
+        return []
+    q = question.lower().replace("ё", "е")
+    want_doc = ""
+    for k, v in _DOC_HINT:
+        if any(not _negated(q, m.start()) for m in
+               re.finditer(r"(?<![а-яa-z])" + k, q)):
+            want_doc = v
+            break
+    # акт, названный в кавычках: «О Правительстве», «Правила войны»
+    titles = list(dict.fromkeys(a["title"] for a in arts))
+    low = [t.lower().replace("ё", "е") for t in titles]
+    named = []
+    for m in re.finditer(r"[«\"„“]([^»\"“”]{3,80})[»\"“”]", q):
+        name = m.group(1).strip()
+        i = next((i for i, t in enumerate(low)
+                  if t == name or "«" + name + "»" in t), None)
+        if i is None:
+            i = next((i for i, t in enumerate(low) if name in t), None)
+        if i is not None:
+            named.append((m.start(), m.end(), "=" + titles[i]))
+    if named:
+        want_doc = named[0][2]
+    pairs = _cited(q, want_doc, named)
+    hits = {}
+    for d, n in pairs:
+        if not d:
+            hits[n] = sum(1 for a in arts if a["num"] == n)
+    terms = set(_toks(_expand(question)))
+    N, df, avg = len(arts), kb["df"], kb["avg"]
+    scored = []
+    for i, a in enumerate(arts):
+        s = 0.0
+        for w in terms:
+            f = a["tf"].get(w)
+            if f:
+                idf = math.log(1 + (N - df[w] + 0.5) / (df[w] + 0.5))
+                s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * a["len"] / avg))
+        hit = [(d, n) for d, n in pairs if n == a["num"] and
+               (not d or _in_doc(a["title"], d))]
+        asked = any(d or hits.get(n, 0) <= 3 for d, n in hit)
+        if asked:
+            s += 100
+        elif hit:
+            s += 25
+        if want_doc and _in_doc(a["title"], want_doc):
+            s *= 1.4
+        if s > 0:
+            scored.append((s, asked, i))
+    scored.sort(reverse=True)
+    out = scored[:max(top, sum(1 for x in scored if x[1]))]
+    return [(arts[i], asked) for _, asked, i in out] if flags \
+        else [arts[i] for _, _, i in out]
+
+
+def kb_context(question):
+    """Статьи из актуальной базы целиком — для RMRP."""
+    try:
+        found = kb_search(question, flags=True)
+    except Exception as e:
+        print("поиск по базе: %s %s" % (type(e).__name__, str(e)[:120]))
+        return ""
+    # статьи, названные по номеру, влезают все, хоть и с обрезкой
+    asked = min(6, sum(1 for _, x in found if x))
+    cap_asked = max(1500, KB_CHARS // max(1, asked))
+    out, size = [], 0
+    for a, is_asked in found:
+        head = ("%s, п. %s" if a["rules"] else "%s ст. %s") % (a["doc"],
+                                                              a["num"])
+        if a["name"] and not a["rules"]:
+            head += " «%s»" % a["name"]
+        block = head + "\n" + a["text"][:cap_asked if is_asked else 6000]
+        if size + len(block) > KB_CHARS and not (is_asked and asked > 0):
+            continue
+        if is_asked:
+            asked -= 1
+        out.append(block)
+        size += len(block)
+    return "\n---\n".join(out)
+
+
+def _is_rmrp(project):
+    p = (project or "").lower()
+    return not p or "rmrp" in p or "рмрп" in p
+
+
 def _prompt(question, context, catalog):
     parts = []
     if catalog.strip():
@@ -591,6 +904,11 @@ def _prompt(question, context, catalog):
     if context.strip():
         parts.append("ВЫДЕРЖКИ — подробные тексты похожих статей\n\n"
                      + context)
+    base = kb_context(question) if _is_rmrp(getattr(_req, "project", "")) \
+        else ""
+    if base:
+        parts.append("СТАТЬИ ИЗ АКТУАЛЬНОЙ БАЗЫ — полный текст, сверен с "
+                     "форумом; главнее каталога и выдержек\n\n" + base)
     parts.append("ВОПРОС: " + question)
     return "\n\n=====\n\n".join(parts)
 
