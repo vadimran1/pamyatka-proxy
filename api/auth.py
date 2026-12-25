@@ -617,7 +617,7 @@ def platega(method, path, body=None):
 def new_order(uid):
     """Заказ в базе + транзакция в Platega. Возвращает ссылку на оплату."""
     if not 1 <= PRICE <= PLATEGA_MAX:
-        raise ValueError("цена %d ₽ вне лимита Platega (до %d ₽)" % (PRICE, PLATEGA_MAX))
+        raise RuntimeError("цена %d ₽ вне лимита Platega (до %d ₽)" % (PRICE, PLATEGA_MAX))
     oid = secrets.token_hex(12)
     now = int(time.time())
 
