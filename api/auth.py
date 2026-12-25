@@ -650,10 +650,14 @@ def subs_report():
 
 
 # --------------------------------------------------------------- Platega ---
+# Всё задаётся в переменных Vercel, менять код не нужно:
+#   PLATEGA_MERCHANT_ID — MerchantId (X-MerchantId), PLATEGA_SECRET — API-ключ (X-Secret),
+#   PLATEGA_API_URL — хост API (европейский: https://api.eu.payplatform.cc).
+# После смены переменных — Redeploy. Уведомления: BASE + "/auth?step=platega".
 PLATEGA_ID = os.environ.get("PLATEGA_MERCHANT_ID", "").strip()
 PLATEGA_SECRET = os.environ.get("PLATEGA_SECRET", "").strip()
-PLATEGA_API = os.environ.get("PLATEGA_API_URL",
-                             "https://app.platega.io").strip().rstrip("/")
+PLATEGA_API = (os.environ.get("PLATEGA_API_URL", "").strip()
+               or "https://api.payplatform.cc").rstrip("/")
 # оплату принимаем, только когда есть и Platega, и где записать подписку
 PAY_READY = bool(PLATEGA_ID and PLATEGA_SECRET and SUBS == "postgres")
 ORDERS_PER_HOUR = 10                   # защита от накрутки заказов
