@@ -1009,6 +1009,7 @@ def profile_from_code(code):
 TG_READY = bool(TG_TOKEN and SUBS == "postgres")
 TG_N_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _tg_bot = {"user": ""}
+TG_COOKIE = "pm_tgn"
 
 
 def _tg(method, body=None):
@@ -1195,10 +1196,10 @@ def _page(title, text):
     return PAGE.replace("{title}", esc(title)).replace("{text}", esc(text))
 
 
-def _cookie_token(headers):
+def _cookie_token(headers, name=COOKIE):
     for part in (headers.get("Cookie") or "").split(";"):
         k, _, v = part.strip().partition("=")
-        if k == COOKIE:
+        if k == name:
             return v
     return ""
 
@@ -1673,13 +1674,17 @@ class handler(BaseHTTPRequestHandler):
                 for k, v in (("{link}", "https://t.me/%s?start=%s" % (bot, n)),
                              ("{n}", n)):
                     page = page.replace(k, v)
-                return self._send(200, page, "text/html; charset=utf-8")
+                # метку принимаем только в том браузере, где начали вход
+                return self._send(200, page, "text/html; charset=utf-8", {
+                    "Set-Cookie": "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "
+                                  "SameSite=Lax" % (TG_COOKIE, n, STATE_TTL)})
 
         if step == "tg_poll":
             return self._send(200, {"ok": bool(TG_READY and tg_peek(g("n")))})
 
         if step == "tg_done":
-            row = tg_take(g("n")) if TG_READY else None
+            mine = hmac.compare_digest(_cookie_token(self.headers, TG_COOKIE), g("n"))
+            row = tg_take(g("n")) if TG_READY and mine else None
             if not row:
                 return self._html(400, "Вход устарел", "Нажмите «Войти» ещё раз.")
             st, prof = row
