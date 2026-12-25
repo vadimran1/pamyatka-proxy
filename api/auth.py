@@ -25,6 +25,8 @@ Discord, Discord возвращает его сюда, а отсюда брау�
   ?step=start&port&nonce  начать вход — уводит на Discord
   ?code&state           Discord вернул человека — меняем код на профиль
   ?step=me              кто владелец пропуска (Authorization: Bearer)
+  ?step=tg_start…       вход через Telegram-бота (TELEGRAM_BOT_TOKEN)
+  POST ?step=tg         вебхук бота — бот настраивается сам при первом входе
   POST ?step=ping       отметка о запуске {id, ver, token?}
   ?step=stats           отчёт для автора (Authorization: Bearer)
   ?step=pay&uid         оплата подписки — уводит на страницу Platega
@@ -48,6 +50,8 @@ from http.server import BaseHTTPRequestHandler
 
 CLIENT_ID = os.environ.get("DISCORD_CLIENT_ID", "").strip()
 CLIENT_SECRET = os.environ.get("DISCORD_CLIENT_SECRET", "").strip()
+# вход через Telegram: токен бота от @BotFather — больше ничего настраивать не надо
+TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 BASE = os.environ.get("PAMYATKA_BASE_URL",
                       "https://pamyatka-proxy.vercel.app").rstrip("/")
 REDIRECT = BASE + "/auth"
@@ -235,6 +239,10 @@ PG_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS pm_key_uses (
         code TEXT NOT NULL, uid TEXT NOT NULL, at BIGINT NOT NULL, until BIGINT,
         PRIMARY KEY (code, uid))""",
+    # вход через Telegram: одноразовая метка из ссылки t.me/бот?start=…
+    """CREATE TABLE IF NOT EXISTS pm_tg (
+        n TEXT PRIMARY KEY, created BIGINT NOT NULL, state TEXT NOT NULL,
+        uid TEXT, name TEXT, login TEXT)""",
     # журнал уведомлений об оплате
     """CREATE TABLE IF NOT EXISTS pm_paylog (
         at BIGINT NOT NULL, kind TEXT NOT NULL, result TEXT NOT NULL,     -- at: миллисекунды
@@ -781,7 +789,7 @@ a{color:#8fb8ff}</style>
 <button onclick="document.getElementById('soon').hidden=false">Оплатить через Platega</button>
 <p id="soon" hidden>Оплата через Platega скоро будет доступна. Попробуйте позже —
 мы откроем приём платежей после подключения кассы.</p>
-<p><small>Discord ID: {uid}. Вопросы: <a href="https://t.me/maanager_onyx">@maanager_onyx</a>,
+<p><small>ID аккаунта: {uid}. Вопросы: <a href="https://t.me/maanager_onyx">@maanager_onyx</a>,
 <a href="mailto:vadim.v.r@icloud.com">vadim.v.r@icloud.com</a>.</small></p>
 <p><small>Оплачивая, вы принимаете <a href="/terms.html">Пользовательское соглашение</a>
 и <a href="/privacy.html">Политику конфиденциальности</a>.</small></p></div></html>"""
@@ -930,8 +938,8 @@ def _unb64(s):
 def _key():
     # ключ подписи выводится из секрета приложения: ещё одну переменную
     # заводить не нужно, а без секрета пропуск не подделать
-    return hmac.new(CLIENT_SECRET.encode("utf-8"), b"pamyatka-session-v1",
-                    hashlib.sha256).digest()
+    return hmac.new((CLIENT_SECRET or TG_TOKEN).encode("utf-8"),
+                    b"pamyatka-session-v1", hashlib.sha256).digest()
 
 
 def sign(payload):
@@ -944,7 +952,7 @@ def sign(payload):
 
 def verify(token):
     """Содержимое пропуска, если подпись верна и срок не вышел."""
-    if not CLIENT_SECRET or not isinstance(token, str) or \
+    if not (CLIENT_SECRET or TG_TOKEN) or not isinstance(token, str) or \
             token.count(".") != 1 or len(token) > 4096:
         return None
     try:
@@ -994,6 +1002,183 @@ def profile_from_code(code):
             "iat": now, "exp": now + TTL}
 
 
+# ------------------------------------------------------------ Telegram ---
+# Вход через бота: сайт или программа получают ссылку t.me/бот?start=<метка>,
+# человек жмёт в боте «Войти в Onyx», страница входа это замечает и выдаёт
+# пропуск. Бот настраивается сам (вебхук, команды, описание) при первом входе.
+TG_READY = bool(TG_TOKEN and SUBS == "postgres")
+TG_N_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+_tg_bot = {"user": ""}
+TG_COOKIE = "pm_tgn"
+
+
+def _tg(method, body=None):
+    req = urllib.request.Request(
+        "https://api.telegram.org/bot%s/%s" % (TG_TOKEN, method),
+        data=json.dumps(body or {}, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        d = json.loads(r.read().decode("utf-8"))
+    if not d.get("ok"):
+        raise ValueError(str(d.get("description"))[:200])
+    return d.get("result")
+
+
+def _tg_secret():
+    return hmac.new(TG_TOKEN.encode("utf-8"), b"pamyatka-tg-webhook",
+                    hashlib.sha256).hexdigest()[:48]
+
+
+def tg_setup():
+    """Имя бота; при первом вызове на экземпляре — вебхук, команды, описание."""
+    if _tg_bot["user"]:
+        return _tg_bot["user"]
+    user = _tg("getMe")["username"]
+    _tg("setWebhook", {"url": BASE + "/auth?step=tg", "secret_token": _tg_secret(),
+                       "allowed_updates": ["message", "callback_query"]})
+    for m, b in (("setMyCommands", {"commands": [
+                     {"command": "start", "description": "Ссылки: скачать, документы, поддержка"}]}),
+                 ("setMyShortDescription", {"short_description":
+                     "Вход в Onyx — помощник по законам RMRP и Majestic RP"}),
+                 ("setMyDescription", {"description":
+                     "Бот входа в Onyx: подтверждает вход на сайте и в программе. "
+                     "Сайт: " + BASE + "  Поддержка: @maanager_onyx"})):
+        try:
+            _tg(m, b)
+        except Exception as e:                 # оформление — не повод ломать вход
+            print("Telegram:", m, type(e).__name__, e)
+    _tg_bot["user"] = user
+    return user
+
+
+def tg_new(st):
+    n, now = secrets.token_urlsafe(18), int(time.time())
+
+    def add(cur):
+        cur.execute("DELETE FROM pm_tg WHERE created < %s", (now - STATE_TTL,))
+        cur.execute("INSERT INTO pm_tg (n, created, state) VALUES (%s, %s, %s)",
+                    (n, now, json.dumps(st)))
+    pg(add)
+    return n
+
+
+def _tg_row(n, cond):
+    if not TG_N_RE.match(n or ""):
+        return None
+
+    def get(cur):
+        cur.execute("SELECT uid FROM pm_tg WHERE n = %s AND created > %s",
+                    (n, int(time.time()) - STATE_TTL))
+        r = cur.fetchone()
+        return r if r and cond(r[0]) else None
+    return pg(get)
+
+
+def tg_peek(n):
+    return bool(_tg_row(n, lambda uid: uid))
+
+
+def tg_take(n):
+    """Подтверждённый вход: (state, профиль); метка сгорает."""
+    if not TG_N_RE.match(n or ""):
+        return None
+
+    def take(cur):
+        cur.execute("DELETE FROM pm_tg WHERE n = %s AND uid IS NOT NULL AND created > %s "
+                    "RETURNING state, uid, name, login",
+                    (n, int(time.time()) - STATE_TTL))
+        return cur.fetchone()
+    r = pg(take)
+    if not r:
+        return None
+    now = int(time.time())
+    return json.loads(r[0]), {"uid": r[1], "name": r[2] or r[3] or "", "login": r[3] or "",
+                              "avatar": "", "plan": "vip" if r[1] in VIP else "free",
+                              "via": "tg", "iat": now, "exp": now + TTL}
+
+
+def tg_update(u):
+    cq = u.get("callback_query")
+    if cq:
+        n, fr = str(cq.get("data") or "")[3:], cq.get("from") or {}
+        ok = False
+        if str(cq.get("data") or "").startswith("ok:") and TG_N_RE.match(n) and fr.get("id"):
+            name = " ".join(x for x in (fr.get("first_name"), fr.get("last_name")) if x)
+
+            def confirm(cur):
+                cur.execute("UPDATE pm_tg SET uid = %s, name = %s, login = %s WHERE n = %s "
+                            "AND uid IS NULL AND created > %s",
+                            (str(fr["id"]), name[:64], str(fr.get("username") or "")[:64],
+                             n, int(time.time()) - STATE_TTL))
+                return cur.rowcount == 1
+            ok = pg(confirm)
+        _tg("answerCallbackQuery", {"callback_query_id": cq["id"],
+                                    "text": "Готово" if ok else "Ссылка устарела"})
+        msg = cq.get("message") or {}
+        if msg.get("message_id"):
+            _tg("editMessageText", {
+                "chat_id": msg["chat"]["id"], "message_id": msg["message_id"],
+                "text": "Вход выполнен — вернитесь в браузер или в Onyx." if ok
+                        else "Ссылка устарела — нажмите «Войти» на сайте или в программе ещё раз."})
+        return
+    m = u.get("message") or {}
+    chat = m.get("chat") or {}
+    if chat.get("type") != "private":
+        return
+    parts = str(m.get("text") or "").split()
+    if len(parts) > 1 and parts[0] == "/start":
+        n = parts[1]
+        if _tg_row(n, lambda uid: not uid):
+            return _tg("sendMessage", {
+                "chat_id": chat["id"],
+                "text": "Вход в Onyx\n\nНажмите кнопку, чтобы войти на сайте или в программе.\n"
+                        "Если вы сами не нажимали «Войти» — ничего не нажимайте: "
+                        "кто-то пытается войти под вашим аккаунтом.",
+                "reply_markup": {"inline_keyboard": [[{"text": "Войти в Onyx",
+                                                       "callback_data": "ok:" + n}]]}})
+        return _tg("sendMessage", {"chat_id": chat["id"], "text":
+                   "Ссылка устарела — нажмите «Войти» на сайте или в программе ещё раз."})
+    _tg("sendMessage", {
+        "chat_id": chat["id"],
+        "text": "Onyx — помощник по законам и правилам RMRP и Majestic RP.\n"
+                "Подписка Pro — поддержка нейросети, 150 ₽ за 30 дней.",
+        "reply_markup": {"inline_keyboard": [
+            [{"text": "Скачать Onyx", "url": BASE + "/auth?step=download"}],
+            [{"text": "Сайт", "url": BASE + "/"},
+             {"text": "Поддержка", "url": "https://t.me/maanager_onyx"}],
+            [{"text": "Соглашение", "url": BASE + "/terms.html"},
+             {"text": "Политика", "url": BASE + "/privacy.html"}]]}})
+
+
+_STYLE = """<style>body{margin:0;min-height:100vh;display:grid;place-items:center;
+background:#0b0f17;color:#eef2f8;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+.c{max-width:28rem;padding:2rem 2.2rem;border-radius:1.2rem;text-align:center;
+background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12)}
+h1{font-size:1.3rem;margin:0 0 .5rem}p{color:rgba(238,242,248,.7);margin:.4rem 0}
+a.b{display:block;margin:.6rem 0;padding:.75rem 1.2rem;border-radius:.8rem;color:#fff;
+text-decoration:none;background:linear-gradient(135deg,#5b9dff,#7b6bff)}
+a.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}</style>"""
+
+CHOOSE_PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Onyx — вход</title>""" + _STYLE + """
+<div class="c"><h1>Вход в Onyx</h1>
+<a class="b" href="/auth?step=tg_start&{qs}">Войти через Telegram</a>
+<a class="b w" href="/auth?step=dc&{qs}">Войти через Discord</a>
+<p><small>Если Discord не открывается — входите через Telegram.</small></p></div></html>"""
+
+TG_PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Onyx — вход через Telegram</title>""" + _STYLE + """
+<div class="c"><h1>Вход через Telegram</h1>
+<p>Откройте бота, нажмите «Старт», затем «Войти в Onyx».</p>
+<a class="b" href="{link}" target="_blank" rel="noopener">Открыть Telegram</a>
+<p id="st"><small>Ждём подтверждения в Telegram…</small></p></div>
+<script>(function(){var t0=Date.now();(function poll(){
+if(Date.now()-t0>600000){document.getElementById("st").textContent="Время вышло — начните вход заново.";return;}
+fetch("/auth?step=tg_poll&n={n}",{cache:"no-store"}).then(function(r){return r.json();})
+.then(function(d){if(d.ok)location.href="/auth?step=tg_done&n={n}";else setTimeout(poll,2000);})
+.catch(function(){setTimeout(poll,4000);});})();})();</script></html>"""
+
+
 # ---------------------------------------------------------------- страница ---
 PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8">
 <title>Onyx — вход</title>
@@ -1011,10 +1196,10 @@ def _page(title, text):
     return PAGE.replace("{title}", esc(title)).replace("{text}", esc(text))
 
 
-def _cookie_token(headers):
+def _cookie_token(headers, name=COOKIE):
     for part in (headers.get("Cookie") or "").split(";"):
         k, _, v = part.strip().partition("=")
-        if k == COOKIE:
+        if k == name:
             return v
     return ""
 
@@ -1112,6 +1297,17 @@ class handler(BaseHTTPRequestHandler):
             # отметки старых версий и уведомления об оплате просто принимаем:
             # хранилища больше нет, а повторять запрос им незачем
             return self._send(200, {"ok": False, "closed": True})
+        if step == "tg":
+            n = min(int(self.headers.get("Content-Length") or 0), 65536)
+            body = self.rfile.read(n)
+            got = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if not (TG_READY and hmac.compare_digest(got, _tg_secret())):
+                return self._send(403, {"error": "forbidden"})
+            try:
+                tg_update(json.loads(body.decode("utf-8") or "{}"))
+            except Exception as e:
+                print("Telegram: ошибка", type(e).__name__, e)
+            return self._send(200, {"ok": True})   # иначе Telegram шлёт повторы
         if step == "yoomoney":
             n = min(int(self.headers.get("Content-Length") or 0), 8192)
             form = {k: v[0] for k, v in urllib.parse.parse_qs(
@@ -1225,7 +1421,8 @@ class handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         g = lambda k: (q.get(k) or [""])[0]
         step = g("step")
-        ready = bool(CLIENT_ID and CLIENT_SECRET)
+        dc_ready = bool(CLIENT_ID and CLIENT_SECRET)
+        ready = dc_ready or TG_READY
 
         if CLOSED:
             if step == "status":
@@ -1327,7 +1524,7 @@ class handler(BaseHTTPRequestHandler):
             if data.get("exp", 0) - time.time() < TTL - 30 * 86400:
                 now = int(time.time())
                 fresh = sign({k: data.get(k) for k in
-                              ("uid", "name", "login", "avatar", "plan")}
+                              ("uid", "name", "login", "avatar", "plan", "via")}
                              | {"iat": now, "exp": now + TTL})
             # план пересчитываем при каждой проверке: оплатил — подписка
             # появилась без нового входа, кончилась — пропала
@@ -1441,10 +1638,69 @@ class handler(BaseHTTPRequestHandler):
 
         if not ready:
             return self._html(503, "Вход ещё не настроен",
-                              "Автор программы пока не подключил вход "
-                              "через Discord. Закройте вкладку.")
+                              "Автор программы пока не подключил вход. "
+                              "Закройте вкладку.")
 
-        if step == "start" and g("web") == "1":
+        if step in ("start", "tg_start"):
+            if g("web") == "1":
+                nxt = g("next") if g("next") in ("download", "buy", "home") else "home"
+                st = {"web": 1, "next": nxt}
+            else:
+                port, nonce = _port(g("port")), g("nonce")[:64]
+                if not port or len(nonce) < 12:
+                    return self._html(400, "Не тот адрес",
+                                      "Начните вход из самой программы.")
+                st = {"port": port, "nonce": nonce}
+            qs = urllib.parse.urlencode(
+                {k: v for k, v in (("web", g("web")), ("next", g("next")),
+                                   ("port", g("port")), ("nonce", g("nonce"))) if v})
+            if step == "start" and TG_READY:
+                if not dc_ready:
+                    return self._go(BASE + "/auth?step=tg_start&" + qs)
+                return self._send(200, CHOOSE_PAGE.replace("{qs}", qs),
+                                  "text/html; charset=utf-8")
+            if step == "tg_start":
+                if not TG_READY:
+                    return self._html(503, "Вход через Telegram не настроен",
+                                      "Войдите через Discord.")
+                try:
+                    bot = tg_setup()
+                    n = tg_new(st)
+                except Exception as e:
+                    print("Telegram: вход не начат", type(e).__name__, e)
+                    return self._html(502, "Telegram не ответил",
+                                      "Попробуйте через минуту.")
+                page = TG_PAGE
+                for k, v in (("{link}", "https://t.me/%s?start=%s" % (bot, n)),
+                             ("{n}", n)):
+                    page = page.replace(k, v)
+                # метку принимаем только в том браузере, где начали вход
+                return self._send(200, page, "text/html; charset=utf-8", {
+                    "Set-Cookie": "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "
+                                  "SameSite=Lax" % (TG_COOKIE, n, STATE_TTL)})
+
+        if step == "tg_poll":
+            return self._send(200, {"ok": bool(TG_READY and tg_peek(g("n")))})
+
+        if step == "tg_done":
+            mine = hmac.compare_digest(_cookie_token(self.headers, TG_COOKIE), g("n"))
+            row = tg_take(g("n")) if TG_READY and mine else None
+            if not row:
+                return self._html(400, "Вход устарел", "Нажмите «Войти» ещё раз.")
+            st, prof = row
+            note_account(prof["uid"], web=bool(st.get("web")))
+            if st.get("web"):
+                to = (BASE + "/auth?step=" + st["next"]
+                      if st.get("next") in ("download", "buy") else BASE + "/?login=ok")
+                return self._send(302, b"", "text/plain", {
+                    "Location": to,
+                    "Set-Cookie": "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "
+                                  "SameSite=Lax" % (COOKIE, sign(prof), TTL)})
+            if not _port(st.get("port")):
+                return self._html(400, "Вход устарел", "Начните вход заново из программы.")
+            return self._go(_loopback(st["port"], nonce=st["nonce"], token=sign(prof)))
+
+        if step in ("start", "dc") and g("web") == "1":
             nxt = g("next") if g("next") in ("download", "buy", "home") else "home"
             state = sign({"web": 1, "next": nxt,
                           "exp": int(time.time()) + STATE_TTL})
@@ -1457,7 +1713,7 @@ class handler(BaseHTTPRequestHandler):
                                 "prompt": "none",
                                 "state": state}))
 
-        if step == "start":
+        if step in ("start", "dc"):
             port, nonce = _port(g("port")), g("nonce")[:64]
             if not port or len(nonce) < 12:
                 return self._html(400, "Не тот адрес",

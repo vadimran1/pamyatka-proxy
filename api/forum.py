@@ -44,7 +44,9 @@ UA = "PamyatkaForum/1.0 (+https://pamyatka-proxy.vercel.app)"
 FORUM_KEY = os.environ.get("PAMYATKA_FORUM_KEY", "").strip()
 # автор форума — тот же, что у статистики: вход через Discord на сайте
 ADMINS = {x.strip() for x in os.environ.get("PAMYATKA_ADMIN_IDS", "").split(",") if x.strip()}
-_DSEC = os.environ.get("DISCORD_CLIENT_SECRET", "").strip()
+# ключ подписи пропуска — как в auth.py: секрет Discord, без него токен Telegram-бота
+_DSEC = (os.environ.get("DISCORD_CLIENT_SECRET", "").strip()
+         or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip())
 COOKIE = "pm_s"                                   # куки входа сайта (см. auth.py)
 
 
