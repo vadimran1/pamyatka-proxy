@@ -384,6 +384,12 @@ def record_ping(install_id, ver, uid=None):
     return redis(*cmds)
 
 
+def _by_version(vers):
+    """Новые версии сверху: 6.19, 6.18, … 6.9 — а не по числу людей."""
+    key = lambda x: tuple(int(p) for p in x["ver"].split(".") if p.isdigit())
+    return sorted(vers, key=key, reverse=True)
+
+
 def report_pg():
     days = [day(i) for i in range(30)]
     d0, d6, d29 = days[0], days[6], days[29]
@@ -404,8 +410,10 @@ def report_pg():
         acc_all, web_all, dl_all = (int(x) for x in cur.fetchone())
         cur.execute("SELECT COUNT(*) FROM pm_accday WHERE day = %s", (d0,))
         acc_today = int(cur.fetchone()[0])
-        # версия — та, с которой установка заходила последней
-        cur.execute("SELECT ver, COUNT(*) FROM pm_inst GROUP BY ver")
+        # версия — та, с которой установка заходила последней; только
+        # установки, живые за 30 дней, иначе старые версии висят вечно
+        cur.execute("SELECT ver, COUNT(*) FROM pm_inst WHERE last >= %s "
+                    "GROUP BY ver", (d29,))
         vers = [{"ver": v, "users": int(n)} for v, n in cur.fetchall()]
         cur.execute("SELECT name, n FROM pm_count WHERE day = %s", (d0,))
         cnt = {k: int(n) for k, n in cur.fetchall()}
@@ -420,7 +428,7 @@ def report_pg():
                  for d in days],
         "today": per.get(d0, (0, 0))[0], "week": week, "month": month_,
         "total": total, "accounts": acc_all, "accounts_today": acc_today,
-        "versions": sorted(vers, key=lambda x: -x["users"]),
+        "versions": _by_version(vers),
         "questions_today_by_net": {k[2:]: v for k, v in cnt.items()
                                    if k.startswith("q:")},
         **subs_report(),
@@ -457,9 +465,8 @@ def report():
         "today": int(users[0] or 0), "week": int(week or 0),
         "month": int(month or 0), "total": int(total or 0),
         "accounts": int(acc_all or 0), "accounts_today": int(acc_today or 0),
-        "versions": sorted(({"ver": v, "users": int(c or 0)}
-                            for v, c in zip(vers, vcount)),
-                           key=lambda x: -x["users"]),
+        "versions": _by_version({"ver": v, "users": int(c or 0)}
+                                for v, c in zip(vers, vcount)),
         "questions_today_by_net": {k: int(v) for k, v in qnet.items()},
         **subs_report(),
         **downloads_report(),
