@@ -531,14 +531,16 @@ footer .docs a, #pricing .note a { color: var(--dim); text-decoration: underline
     if (!u || !u.name) return;
     const ava = u.avatar && /^[0-9]+$/.test(u.uid)
       ? `<img class="ava" src="https://cdn.discordapp.com/avatars/${u.uid}/${encodeURIComponent(u.avatar)}.png?size=64" alt="">` : "";
-    document.getElementById("acct").innerHTML = `<a class="who" href="/auth?step=logout" title="Выйти">${ava}<span>${e(u.name)}</span></a>`;
+    const link = { telegram: "Привязать Telegram", discord: "Привязать Discord" }[u.can_link];
+    document.getElementById("acct").innerHTML = `<a class="who" href="/auth?step=logout" title="Выйти">${ava}<span>${e(u.name)}</span></a>` +
+      (link ? ` <a class="btn ghost sm" href="/auth?step=link" title="Входить в один аккаунт и через Telegram, и через Discord">${link}</a>` : "");
   }).catch(() => {});
   fetch("/auth?step=status").then(r => r.json()).then(st => {
     if (st.price) document.querySelectorAll("#price, .pv").forEach(x => x.textContent = st.price);
   }).catch(() => {});
   const q = new URLSearchParams(location.search).get("login");
   if (q) {
-    const t = { ok: "Вы вошли — теперь можно скачать", cancel: "Вход отменён", fail: "Не получилось войти — попробуйте ещё раз" }[q];
+    const t = { ok: "Вы вошли — теперь можно скачать", cancel: "Вход отменён", linked: "Аккаунты связаны — входите через Telegram или Discord", fail: "Не получилось войти — попробуйте ещё раз" }[q];
     if (t) { const d = document.createElement("div"); d.className = "toast glass"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 3200); }
     history.replaceState(null, "", location.pathname + location.hash);
   }

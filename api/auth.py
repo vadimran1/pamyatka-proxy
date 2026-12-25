@@ -248,6 +248,9 @@ PG_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS pm_tg (
         n TEXT PRIMARY KEY, created BIGINT NOT NULL, state TEXT NOT NULL,
         uid TEXT, name TEXT, login TEXT)""",
+    # привязка Telegram к Discord, сделанная самим пользователем
+    """CREATE TABLE IF NOT EXISTS pm_links (
+        tg TEXT PRIMARY KEY, dc TEXT NOT NULL, at BIGINT NOT NULL)""",
     # журнал уведомлений об оплате
     """CREATE TABLE IF NOT EXISTS pm_paylog (
         at BIGINT NOT NULL, kind TEXT NOT NULL, result TEXT NOT NULL,     -- at: миллисекунды
@@ -527,6 +530,47 @@ def _pg_extend(cur, uid, days):
         "THEN pm_subs.until ELSE %s END + %s, updated = %s RETURNING until",
         (uid, now + add, now, now, now, add, now))
     return int(cur.fetchone()[0])
+
+
+def _pg_merge(cur, src, dst):
+    """Перенести оставшееся время подписки src на dst."""
+    now = int(time.time())
+    cur.execute("DELETE FROM pm_subs WHERE uid = %s RETURNING until", (src,))
+    row = cur.fetchone()
+    left = int(row[0]) - now if row else 0
+    if left > 0:
+        cur.execute(
+            "INSERT INTO pm_subs (uid, until, updated) VALUES (%s, %s, %s) "
+            "ON CONFLICT (uid) DO UPDATE SET until = CASE WHEN pm_subs.until > %s "
+            "THEN pm_subs.until ELSE %s END + %s, updated = %s",
+            (dst, now + left, now, now, now, left, now))
+
+
+def _pg_link(cur, tg, dc):
+    """Привязать Telegram к Discord; False — этот Telegram уже привязан."""
+    if tg in TG_LINKS:
+        return False
+    cur.execute("INSERT INTO pm_links (tg, dc, at) VALUES (%s, %s, %s) "
+                "ON CONFLICT (tg) DO NOTHING", (tg, dc, int(time.time())))
+    if cur.rowcount != 1:
+        return False
+    _pg_merge(cur, tg, dc)
+    return True
+
+
+def tg_main(tg):
+    """Аккаунт, в который ведёт вход через Telegram (Discord ID или сам tg)."""
+    if tg in TG_LINKS:
+        dc = TG_LINKS[tg]
+    else:
+        def q(cur):
+            cur.execute("SELECT dc FROM pm_links WHERE tg = %s", (tg,))
+            row = cur.fetchone()
+            return row[0] if row else ""
+        dc = pg(q)
+    if dc:
+        pg(_pg_merge, tg, dc)
+    return dc or tg
 
 
 def sub_until(uid):
@@ -1097,11 +1141,11 @@ def tg_take(n):
     if not r:
         return None
     now = int(time.time())
-    uid = TG_LINKS.get(r[1], r[1])
+    uid = tg_main(r[1])
     print("tg login: telegram id %s (@%s) -> uid %s" % (r[1], r[3] or "-", uid))
     return json.loads(r[0]), {"uid": uid, "name": r[2] or r[3] or "", "login": r[3] or "",
                               "avatar": "", "plan": "vip" if uid in VIP else "free",
-                              "via": "tg", "iat": now, "exp": now + TTL}
+                              "via": "tg", "tg": r[1], "iat": now, "exp": now + TTL}
 
 
 def tg_update(u):
@@ -1425,6 +1469,23 @@ class handler(BaseHTTPRequestHandler):
                                     "why": type(e).__name__})
         return self._send(200, {"ok": True, "stored": stored is not None})
 
+    def _tg_begin(self, st):
+        try:
+            bot = tg_setup()
+            n = tg_new(st)
+        except Exception as e:
+            print("Telegram: вход не начат", type(e).__name__, e)
+            return self._html(502, "Telegram не ответил",
+                              "Попробуйте через минуту.")
+        page = TG_PAGE
+        for k, v in (("{link}", "https://t.me/%s?start=%s" % (bot, n)),
+                     ("{n}", n)):
+            page = page.replace(k, v)
+        # метку принимаем только в том браузере, где начали вход
+        return self._send(200, page, "text/html; charset=utf-8", {
+            "Set-Cookie": "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "
+                          "SameSite=Lax" % (TG_COOKIE, n, STATE_TTL)})
+
     def do_GET(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         g = lambda k: (q.get(k) or [""])[0]
@@ -1532,7 +1593,7 @@ class handler(BaseHTTPRequestHandler):
             if data.get("exp", 0) - time.time() < TTL - 30 * 86400:
                 now = int(time.time())
                 fresh = sign({k: data.get(k) for k in
-                              ("uid", "name", "login", "avatar", "plan", "via")}
+                              ("uid", "name", "login", "avatar", "plan", "via", "tg")}
                              | {"iat": now, "exp": now + TTL})
             # план пересчитываем при каждой проверке: оплатил — подписка
             # появилась без нового входа, кончилась — пропала
@@ -1540,6 +1601,11 @@ class handler(BaseHTTPRequestHandler):
             data["sub_until"] = until
             data["plan"] = "vip" if until > time.time() else "free"
             data["price"], data["paywall"] = PRICE, PAYWALL
+            if data.get("via") != "tg":
+                data["can_link"] = "telegram" if TG_READY else ""
+            else:
+                data["can_link"] = ("discord" if data["uid"] == data.get("tg")
+                                    and CLIENT_ID and CLIENT_SECRET else "")
             if fresh:
                 data["token"] = fresh
             return self._send(200, data)
@@ -1649,6 +1715,25 @@ class handler(BaseHTTPRequestHandler):
                               "Автор программы пока не подключил вход. "
                               "Закройте вкладку.")
 
+        if step == "link":
+            who = verify(_cookie_token(self.headers))
+            if not who:
+                return self._go(BASE + "/auth?step=start&web=1&next=home")
+            if who.get("via") == "tg":
+                if who["uid"] != who.get("tg") or not dc_ready:
+                    return self._html(400, "Discord уже привязан",
+                                      "Этот Telegram уже входит в Discord-аккаунт.")
+                state = sign({"web": 1, "next": "home", "link_tg": who["uid"],
+                              "exp": int(time.time()) + STATE_TTL})
+                return self._go("https://discord.com/oauth2/authorize?" +
+                                urllib.parse.urlencode({
+                                    "client_id": CLIENT_ID, "response_type": "code",
+                                    "redirect_uri": REDIRECT, "scope": "identify",
+                                    "state": state}))
+            if not TG_READY:
+                return self._html(503, "Telegram не настроен", "Попробуйте позже.")
+            return self._tg_begin({"web": 1, "next": "home", "link": who["uid"]})
+
         if step in ("start", "tg_start"):
             if g("web") == "1":
                 nxt = g("next") if g("next") in ("download", "buy", "home") else "home"
@@ -1671,21 +1756,7 @@ class handler(BaseHTTPRequestHandler):
                 if not TG_READY:
                     return self._html(503, "Вход через Telegram не настроен",
                                       "Войдите через Discord.")
-                try:
-                    bot = tg_setup()
-                    n = tg_new(st)
-                except Exception as e:
-                    print("Telegram: вход не начат", type(e).__name__, e)
-                    return self._html(502, "Telegram не ответил",
-                                      "Попробуйте через минуту.")
-                page = TG_PAGE
-                for k, v in (("{link}", "https://t.me/%s?start=%s" % (bot, n)),
-                             ("{n}", n)):
-                    page = page.replace(k, v)
-                # метку принимаем только в том браузере, где начали вход
-                return self._send(200, page, "text/html; charset=utf-8", {
-                    "Set-Cookie": "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "
-                                  "SameSite=Lax" % (TG_COOKIE, n, STATE_TTL)})
+                return self._tg_begin(st)
 
         if step == "tg_poll":
             return self._send(200, {"ok": bool(TG_READY and tg_peek(g("n")))})
@@ -1696,6 +1767,14 @@ class handler(BaseHTTPRequestHandler):
             if not row:
                 return self._html(400, "Вход устарел", "Нажмите «Войти» ещё раз.")
             st, prof = row
+            if st.get("link"):
+                who = verify(_cookie_token(self.headers))
+                if not who or who.get("uid") != st["link"]:
+                    return self._html(400, "Привязка не удалась", "Войдите на сайте и повторите.")
+                if prof["uid"] != prof["tg"] or not pg(_pg_link, prof["tg"], st["link"]):
+                    return self._html(400, "Telegram уже привязан",
+                                      "Этот Telegram уже входит в другой аккаунт.")
+                return self._go(BASE + "/?login=linked")
             note_account(prof["uid"], web=bool(st.get("web")))
             if st.get("web"):
                 to = (BASE + "/auth?step=" + st["next"]
@@ -1746,6 +1825,11 @@ class handler(BaseHTTPRequestHandler):
                 prof = profile_from_code(g("code"))
             except Exception:
                 return self._go(BASE + "/?login=fail")
+            if st.get("link_tg"):
+                who = verify(_cookie_token(self.headers))
+                if (not who or who.get("uid") != st["link_tg"]
+                        or not pg(_pg_link, st["link_tg"], prof["uid"])):
+                    return self._go(BASE + "/?login=fail")
             note_account(prof["uid"], web=True)
             to = (BASE + "/auth?step=" + st["next"]
                   if st.get("next") in ("download", "buy") else BASE + "/?login=ok")
