@@ -1375,11 +1375,10 @@ class handler(BaseHTTPRequestHandler):
             return self._go(BASE + "/auth?step=pay&uid=" + who["uid"])
 
         if step == "download":
+            # скачать можно без входа; вошедших отмечаем в статистике
             who, _ = _who(self.headers)
-            if not who:
-                # не вошёл — сначала вход, потом сразу обратно к скачиванию
-                return self._go(BASE + "/auth?step=start&web=1&next=download")
-            note_account(who["uid"], dl=True)   # ошибки внутри глотаются
+            if who:
+                note_account(who["uid"], dl=True)   # ошибки внутри глотаются
             return self._go(DOWNLOAD_URL)
 
         if step == "logout":
