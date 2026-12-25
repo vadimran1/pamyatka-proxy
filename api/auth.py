@@ -778,17 +778,11 @@ a{color:#8fb8ff}</style>
 <div class="c"><h1>Подписка Pro</h1>
 <p>Поддержка нейросети в помощнике Onyx на {days} дней.</p>
 <div class="p">{price} ₽</div>
-<form method="POST" action="https://yoomoney.ru/quickpay/confirm">
-<input type="hidden" name="receiver" value="{wallet}">
-<input type="hidden" name="quickpay-form" value="button">
-<input type="hidden" name="sum" value="{price}">
-<input type="hidden" name="label" value="{label}">
-<input type="hidden" name="successURL" value="{back}">
-<button name="paymentType" value="AC">Оплатить картой</button>
-<button class="w" name="paymentType" value="PC">Кошельком ЮMoney</button>
-</form>
-<p><small>Discord ID: {uid}. После оплаты вернитесь в Onyx —
-подписка включится в течение минуты.</small></p>
+<button onclick="document.getElementById('soon').hidden=false">Оплатить через Platega</button>
+<p id="soon" hidden>Оплата через Platega скоро будет доступна. Попробуйте позже —
+мы откроем приём платежей после подключения кассы.</p>
+<p><small>Discord ID: {uid}. Вопросы: <a href="https://t.me/maanager_onyx">@maanager_onyx</a>,
+<a href="mailto:vadim.v.r@icloud.com">vadim.v.r@icloud.com</a>.</small></p>
 <p><small>Оплачивая, вы принимаете <a href="/terms.html">Пользовательское соглашение</a>
 и <a href="/privacy.html">Политику конфиденциальности</a>.</small></p></div></html>"""
 
@@ -1291,7 +1285,7 @@ class handler(BaseHTTPRequestHandler):
 
         if step == "status":
             out = {"configured": ready, "stats": bool(STATS),
-                   "pay": bool(PROVIDER), "price": PRICE, "days": DAYS,
+                   "pay": True, "price": PRICE, "days": DAYS,
                    "paywall": PAYWALL, "subs": SUBS or False,
                    "provider": PROVIDER or False, "keys": SUBS == "postgres"}
             if not out["stats"]:
@@ -1402,16 +1396,11 @@ class handler(BaseHTTPRequestHandler):
             if not UID_RE.match(uid):
                 return self._html(400, "Не тот адрес",
                                   "Откройте оплату из программы.")
-            if YM_READY and not PAY_READY:       # ключей Platega пока нет
+            if not PAY_READY:                    # ключей Platega пока нет — заглушка
                 page = PAY_PAGE
-                for k, v in (("{days}", DAYS), ("{price}", PRICE),
-                             ("{wallet}", WALLET), ("{label}", "pm1:" + uid),
-                             ("{back}", BASE + "/auth?step=paid"), ("{uid}", uid)):
+                for k, v in (("{days}", DAYS), ("{price}", PRICE), ("{uid}", uid)):
                     page = page.replace(k, str(v))
                 return self._send(200, page, "text/html; charset=utf-8")
-            if not PAY_READY:
-                return self._html(503, "Оплата ещё не подключена",
-                                  "Автор пока не подключил приём оплаты.")
             try:
                 return self._go(new_order(uid))
             except ValueError as e:
