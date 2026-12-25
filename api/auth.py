@@ -475,8 +475,7 @@ def downloads_report():
 
 
 # ------------------------------------------------------------- подписка ---
-# у Platega лимит на один платёж — 10 000 ₽
-PRICE = min(int(os.environ.get("PAMYATKA_PRICE", "50") or 50), 10000)
+PRICE = int(os.environ.get("PAMYATKA_PRICE", "50") or 50)
 DAYS = int(os.environ.get("PAMYATKA_SUB_DAYS", "30") or 30)
 # Нейросети — только по подписке. Выключить: PAMYATKA_PAYWALL=0.
 PAYWALL = os.environ.get("PAMYATKA_PAYWALL", "1").strip().lower() not in (
