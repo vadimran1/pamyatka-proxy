@@ -623,7 +623,7 @@ def new_order(uid):
         raise ValueError("слишком много попыток оплаты — подождите час")
     r = platega("POST", "/v2/transaction/process", {
         "paymentDetails": {"amount": PRICE, "currency": "RUB"},
-        "description": "Onyx: подписка на нейросети, %d дней" % DAYS,
+        "description": "Onyx: подписка Pro (поддержка нейросети), %d дней" % DAYS,
         "return": BASE + "/auth?step=paid&o=" + oid,
         "failedUrl": BASE + "/auth?step=payfail",
         "payload": "pm1:" + uid,
@@ -765,8 +765,8 @@ border-radius:.8rem;padding:.75rem 1.2rem;margin:.35rem;cursor:pointer;
 color:#fff;background:linear-gradient(135deg,#5b9dff,#7b6bff)}
 button.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}
 a{color:#8fb8ff}</style>
-<div class="c"><h1>Подписка на нейросети</h1>
-<p>DeepSeek в помощнике Onyx на {days} дней.</p>
+<div class="c"><h1>Подписка Pro</h1>
+<p>Поддержка нейросети в помощнике Onyx на {days} дней.</p>
 <div class="p">{price} ₽</div>
 <form method="POST" action="https://yoomoney.ru/quickpay/confirm">
 <input type="hidden" name="receiver" value="{wallet}">
@@ -1375,11 +1375,10 @@ class handler(BaseHTTPRequestHandler):
             return self._go(BASE + "/auth?step=pay&uid=" + who["uid"])
 
         if step == "download":
+            # скачать можно без входа; вошедших отмечаем в статистике
             who, _ = _who(self.headers)
-            if not who:
-                # не вошёл — сначала вход, потом сразу обратно к скачиванию
-                return self._go(BASE + "/auth?step=start&web=1&next=download")
-            note_account(who["uid"], dl=True)   # ошибки внутри глотаются
+            if who:
+                note_account(who["uid"], dl=True)   # ошибки внутри глотаются
             return self._go(DOWNLOAD_URL)
 
         if step == "logout":

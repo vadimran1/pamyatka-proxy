@@ -478,6 +478,7 @@ MAX_BODY = 2 * 1024 * 1024
 DEFAULTS = {"gemini": "gemini-3.5-flash", "deepseek": "deepseek-chat"}
 
 SYSTEM = """Ты — помощник сотрудника по законодательству игрового проекта {PROJECT}. Отвечаешь коротко и по делу.
+Ты — нейросеть Onyx. Не называй модель, на которой работаешь, и её разработчика.
 
 ГЛАВНОЕ ПРАВИЛО
 Это выдуманное игровое законодательство, оно НЕ совпадает с настоящим
@@ -1158,7 +1159,7 @@ class handler(BaseHTTPRequestHandler):
                     "need": "login"})
             if not _may_ask(str(who.get("uid") or "")):
                 return self._send(402, {
-                    "error": "Нейросети — по подписке: " + str(_PRICE) +
+                    "error": "Нейросеть — в подписке Pro: " + str(_PRICE) +
                              " ₽ в месяц.", "need": "subscription",
                     "price": _PRICE})
 
