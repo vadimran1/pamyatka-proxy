@@ -300,7 +300,9 @@ _PAYWALL = os.environ.get("PAMYATKA_PAYWALL", "1").strip().lower() not in (
     "0", "off", "no", "false")
 _PRICE = int(os.environ.get("PAMYATKA_PRICE", "50") or 50)
 _FREE = int(os.environ.get("PAMYATKA_FREE_AI_PER_DAY", "0") or 0)
-_DSEC = os.environ.get("DISCORD_CLIENT_SECRET", "").strip()
+# ключ подписи пропуска — как в auth.py: секрет Discord, без него токен Telegram-бота
+_DSEC = (os.environ.get("DISCORD_CLIENT_SECRET", "").strip()
+         or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip())
 _VIP = {x.strip() for x in os.environ.get("PAMYATKA_VIP_IDS", "").split(",")
         if x.strip()}
 
