@@ -3,7 +3,7 @@
 // Пересылает только запросы Памятки (/auth, /ask): это не открытый прокси.
 const ORIGIN = "https://pamyatka-proxy.vercel.app";
 const PATHS = new Set(["/auth", "/ask"]);
-const PASS = ["authorization", "content-type", "user-agent", "accept"];
+const PASS = ["authorization", "content-type", "user-agent", "accept", "cookie"];
 
 export default {
   async fetch(request) {
