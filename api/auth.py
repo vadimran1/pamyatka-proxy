@@ -484,6 +484,7 @@ def downloads_report():
 # ------------------------------------------------------------- подписка ---
 PRICE = int(os.environ.get("PAMYATKA_PRICE", "50") or 50)
 DAYS = int(os.environ.get("PAMYATKA_SUB_DAYS", "30") or 30)
+PLATEGA_MAX = 10000                    # лимит провайдера на одну транзакцию, ₽
 # Нейросети — только по подписке. Выключить: PAMYATKA_PAYWALL=0.
 PAYWALL = os.environ.get("PAMYATKA_PAYWALL", "1").strip().lower() not in (
     "0", "off", "no", "false")
@@ -615,6 +616,8 @@ def platega(method, path, body=None):
 
 def new_order(uid):
     """Заказ в базе + транзакция в Platega. Возвращает ссылку на оплату."""
+    if not 1 <= PRICE <= PLATEGA_MAX:
+        raise ValueError("цена %d ₽ вне лимита Platega (до %d ₽)" % (PRICE, PLATEGA_MAX))
     oid = secrets.token_hex(12)
     now = int(time.time())
 
