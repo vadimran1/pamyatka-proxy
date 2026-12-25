@@ -628,7 +628,9 @@ def new_order(uid):
         "failedUrl": BASE + "/auth?step=payfail",
         "payload": "pm1:" + uid,
         "orderId": oid,
-        "metadata": {"userId": uid, "userName": "discord:" + uid}})
+        "metadata": {"userId": uid, "userName": "discord:" + uid,
+                     # постоянный ID покупателя + почтовый домен (требование Platega)
+                     "user_email": uid + "@mail.ru"}})
     tx = str(r.get("transactionId") or r.get("id") or "")
     url = str(r.get("url") or r.get("redirect") or "")
     if not TX_RE.match(tx) or not url.startswith("https://"):
@@ -761,7 +763,8 @@ h1{font-size:1.35rem;margin:0 0 .4rem}p{color:rgba(238,242,248,.7);margin:.3rem 
 .p{font-size:2.4rem;font-weight:700;margin:.6rem 0}button{font:inherit;border:0;
 border-radius:.8rem;padding:.75rem 1.2rem;margin:.35rem;cursor:pointer;
 color:#fff;background:linear-gradient(135deg,#5b9dff,#7b6bff)}
-button.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}</style>
+button.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}
+a{color:#8fb8ff}</style>
 <div class="c"><h1>Подписка на нейросети</h1>
 <p>DeepSeek в помощнике Onyx на {days} дней.</p>
 <div class="p">{price} ₽</div>
@@ -775,7 +778,9 @@ button.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}</st
 <button class="w" name="paymentType" value="PC">Кошельком ЮMoney</button>
 </form>
 <p><small>Discord ID: {uid}. После оплаты вернитесь в Onyx —
-подписка включится в течение минуты.</small></p></div></html>"""
+подписка включится в течение минуты.</small></p>
+<p><small>Оплачивая, вы принимаете <a href="/terms.html">Пользовательское соглашение</a>
+и <a href="/privacy.html">Политику конфиденциальности</a>.</small></p></div></html>"""
 
 
 def _date(ts):
@@ -1362,6 +1367,13 @@ class handler(BaseHTTPRequestHandler):
                 "expired": len([r for r in rows if 0 < r["until"] <= now]),
                 "vip": sorted(VIP)})
 
+        if step == "buy":
+            # кнопка «Оплатить» на сайте: вход через Discord, потом оплата
+            who, _ = _who(self.headers)
+            if not who:
+                return self._go(BASE + "/auth?step=start&web=1&next=buy")
+            return self._go(BASE + "/auth?step=pay&uid=" + who["uid"])
+
         if step == "download":
             who, _ = _who(self.headers)
             if not who:
@@ -1435,7 +1447,7 @@ class handler(BaseHTTPRequestHandler):
                               "через Discord. Закройте вкладку.")
 
         if step == "start" and g("web") == "1":
-            nxt = g("next") if g("next") in ("download", "home") else "home"
+            nxt = g("next") if g("next") in ("download", "buy", "home") else "home"
             state = sign({"web": 1, "next": nxt,
                           "exp": int(time.time()) + STATE_TTL})
             return self._go("https://discord.com/oauth2/authorize?" +
@@ -1473,8 +1485,8 @@ class handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._go(BASE + "/?login=fail")
             note_account(prof["uid"], web=True)
-            to = (BASE + "/auth?step=download" if st.get("next") == "download"
-                  else BASE + "/?login=ok")
+            to = (BASE + "/auth?step=" + st["next"]
+                  if st.get("next") in ("download", "buy") else BASE + "/?login=ok")
             return self._send(302, b"", "text/plain", {
                 "Location": to,
                 "Set-Cookie": "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "

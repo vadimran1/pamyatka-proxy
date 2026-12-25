@@ -202,6 +202,7 @@ details p { margin: 0 0 18px; color: var(--dim); }
 footer { padding: 56px 0 44px; color: var(--faint); font-size: .86rem; display: flex; gap: 14px 28px; flex-wrap: wrap; align-items: center; justify-content: space-between; border-top: 1px solid var(--stroke); margin-top: 80px; }
 footer .brand { color: var(--text); }
 footer b { color: var(--dim); font-weight: 600; }
+footer .docs a, #pricing .note a { color: var(--dim); text-decoration: underline; }
 
 /* появление при прокрутке */
 .js .rv { opacity: 0; transform: translateY(18px); transition: opacity .7s var(--ease), transform .7s var(--ease); }
@@ -332,6 +333,7 @@ footer b { color: var(--dim); font-weight: 600; }
   <nav class="nav glass">
     <a class="brand" href="#"><span class="logo"><img src="img/logo.png" alt=""></span><span class="t">Onyx</span></a>
     <div class="links"><a href="#servers">Сервера</a><a href="#what">Возможности</a><a href="#screens">Как выглядит</a><a href="#pricing">Цены</a><a href="#forum">Идеи</a><a href="#faq">Вопросы</a></div>
+    <a class="btn ghost sm" href="https://t.me/maaneger_onyx" target="_blank" rel="noopener">Поддержка</a>
     <span id="acct"><a class="btn ghost sm" href="/auth?step=start&web=1&next=home">Войти</a></span>
     <a class="btn sm" href="/auth?step=download">Скачать</a>
   </nav>
@@ -434,14 +436,14 @@ footer b { color: var(--dim); font-weight: 600; }
         <div class="sum"><span id="price">150</span> ₽ <small>/ 30 дней</small></div>
         <ul>
           <li><svg class="i"><use href="#check"/></svg>Всё из бесплатного</li>
-          <li><svg class="i"><use href="#check"/></svg>Gemini и Grok объясняют статьи простыми словами</li>
+          <li><svg class="i"><use href="#check"/></svg>Нейросеть DeepSeek объясняет статьи простыми словами</li>
           <li><svg class="i"><use href="#check"/></svg>Разбор сложных ситуаций по законам вашего сервера</li>
           <li><svg class="i"><use href="#check"/></svg>Без автосписаний, оплата картой или ЮMoney</li>
         </ul>
-        <a class="cta" href="/auth?step=download">Скачать и подключить</a>
+        <a class="cta" href="/auth?step=buy">Оплатить <span class="pv">150</span> ₽</a>
       </div>
     </div>
-    <p class="note">Оплата — в программе, раздел «Аккаунт». Есть ключ активации — введите его там же.</p>
+    <p class="note">«Оплатить» — вход через Discord и оплата картой; подписка привязывается к аккаунту Discord и включается в программе за минуту. Можно оплатить и в программе, раздел «Аккаунт». Оплачивая, вы принимаете <a href="/terms.html">Пользовательское соглашение</a> и <a href="/privacy.html">Политику конфиденциальности</a>.</p>
   </section>
 
   <section id="forum">
@@ -503,7 +505,9 @@ footer b { color: var(--dim); font-weight: 600; }
 
   <footer>
     <span class="brand"><span class="logo"><img src="img/logo.png" alt=""></span>Onyx</span>
-    <span>Неофициальный фанатский проект, не связан с администрациями RMRP и Majestic RP · автор в Discord: <b>@tiktok_owner</b> · 2026</span>
+    <span>Неофициальный фанатский проект, не связан с администрациями RMRP и Majestic RP · 2026</span>
+    <span id="support" class="docs"><a href="/terms.html">Пользовательское соглашение</a> · <a href="/privacy.html">Политика конфиденциальности</a> · Поддержка: <a href="mailto:vadim.v.r@icloud.com">vadim.v.r@icloud.com</a> · <a href="https://t.me/maaneger_onyx">Telegram @maaneger_onyx</a> · OPLAT</span>
+    <a class="cta" href="https://t.me/maaneger_onyx" target="_blank" rel="noopener">Поддержка в Telegram</a>
   </footer>
 </div>
 
@@ -530,7 +534,7 @@ footer b { color: var(--dim); font-weight: 600; }
     document.getElementById("acct").innerHTML = `<a class="who" href="/auth?step=logout" title="Выйти">${ava}<span>${e(u.name)}</span></a>`;
   }).catch(() => {});
   fetch("/auth?step=status").then(r => r.json()).then(st => {
-    if (st.price) document.getElementById("price").textContent = st.price;
+    if (st.price) document.querySelectorAll("#price, .pv").forEach(x => x.textContent = st.price);
   }).catch(() => {});
   const q = new URLSearchParams(location.search).get("login");
   if (q) {
