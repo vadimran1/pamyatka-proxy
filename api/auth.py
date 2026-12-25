@@ -75,6 +75,11 @@ CLOSED_TEXT = ("Onyx больше не развивается: вход, ска�
                "подписка и нейросети отключены. Спасибо всем, кто пользовался!")
 ADMINS = {x.strip() for x in
           os.environ.get("PAMYATKA_ADMIN_IDS", "").split(",") if x.strip()}
+# привязка Telegram к Discord: «TelegramID=DiscordID» через запятую —
+# вход через Telegram попадает в тот же аккаунт (подписка, права автора)
+TG_LINKS = dict(x.strip().split("=", 1) for x in
+                os.environ.get("PAMYATKA_TG_LINKS", "").split(",") if x.count("=") == 1)
+TG_LINKS = {k.strip(): v.strip() for k, v in TG_LINKS.items() if k.strip() and v.strip()}
 def _find_redis():
     """Адрес и ключ REST-доступа к Redis.
 
@@ -1092,8 +1097,10 @@ def tg_take(n):
     if not r:
         return None
     now = int(time.time())
-    return json.loads(r[0]), {"uid": r[1], "name": r[2] or r[3] or "", "login": r[3] or "",
-                              "avatar": "", "plan": "vip" if r[1] in VIP else "free",
+    uid = TG_LINKS.get(r[1], r[1])
+    print("tg login: telegram id %s (@%s) -> uid %s" % (r[1], r[3] or "-", uid))
+    return json.loads(r[0]), {"uid": uid, "name": r[2] or r[3] or "", "login": r[3] or "",
+                              "avatar": "", "plan": "vip" if uid in VIP else "free",
                               "via": "tg", "iat": now, "exp": now + TTL}
 
 
@@ -1141,7 +1148,8 @@ def tg_update(u):
     _tg("sendMessage", {
         "chat_id": chat["id"],
         "text": "Onyx — помощник по законам и правилам RMRP и Majestic RP.\n"
-                "Подписка Pro — поддержка нейросети, 150 ₽ за 30 дней.",
+                "Подписка Pro — поддержка нейросети, 150 ₽ за 30 дней.\n\n"
+                "Ваш Telegram ID: %s" % ((m.get("from") or {}).get("id") or chat["id"]),
         "reply_markup": {"inline_keyboard": [
             [{"text": "Скачать Onyx", "url": BASE + "/auth?step=download"}],
             [{"text": "Сайт", "url": BASE + "/"},
