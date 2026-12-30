@@ -29,7 +29,7 @@ Discord, Discord возвращает его сюда, а отсюда брау�
   POST ?step=tg         вебхук бота — бот настраивается сам при первом входе
   POST ?step=ping       отметка о запуске {id, ver, token?}
   ?step=stats           отчёт для автора (Authorization: Bearer)
-  ?step=pay&uid         оплата подписки — уводит на страницу Platega
+  ?step=pay&uid[&plan]  выбор срока или переход на страницу Platega
   ?step=paid&o          возврат после оплаты: проверяем и включаем
   POST ?step=platega    уведомление Platega об оплате (callback)
   POST ?step=redeem     активировать ключ {code} (Authorization: Bearer)
@@ -216,10 +216,12 @@ PG_SCHEMA = (
         uid TEXT PRIMARY KEY, until BIGINT NOT NULL, updated BIGINT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS pm_orders (
         id TEXT PRIMARY KEY, uid TEXT NOT NULL, rub NUMERIC NOT NULL,
-        tx TEXT UNIQUE, created BIGINT NOT NULL)""",
+        tx TEXT UNIQUE, created BIGINT NOT NULL, days INTEGER)""",
     """CREATE TABLE IF NOT EXISTS pm_payments (
         tx TEXT PRIMARY KEY, uid TEXT NOT NULL, rub NUMERIC NOT NULL,
-        status TEXT NOT NULL, at BIGINT NOT NULL, until BIGINT)""",
+        status TEXT NOT NULL, at BIGINT NOT NULL, until BIGINT, days INTEGER)""",
+    """ALTER TABLE pm_orders ADD COLUMN IF NOT EXISTS days INTEGER""",
+    """ALTER TABLE pm_payments ADD COLUMN IF NOT EXISTS days INTEGER""",
     # статистика: кто запускал в какой день, установки, аккаунты, счётчики
     """CREATE TABLE IF NOT EXISTS pm_seen (
         day TEXT NOT NULL, iid TEXT NOT NULL, opens INTEGER NOT NULL,
@@ -500,6 +502,8 @@ def downloads_report():
 # ------------------------------------------------------------- подписка ---
 PRICE = int(os.environ.get("PAMYATKA_PRICE", "50") or 50)
 DAYS = int(os.environ.get("PAMYATKA_SUB_DAYS", "30") or 30)
+# Новые тарифы включать только после согласования условий с платёжным провайдером.
+EXTRA_PLANS = os.environ.get("PAMYATKA_EXTRA_PLANS", "0").strip().lower() in ("1", "true", "yes", "on")
 PLATEGA_MAX = 10000                    # лимит провайдера на одну транзакцию, ₽
 # Нейросети — только по подписке. Выключить: PAMYATKA_PAYWALL=0.
 PAYWALL = os.environ.get("PAMYATKA_PAYWALL", "1").strip().lower() not in (
@@ -509,6 +513,19 @@ UID_RE = re.compile(r"^[0-9]{5,25}$")
 TX_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
                    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 ORDER_RE = re.compile(r"^[0-9a-f]{24}$")
+
+
+def subscription_plans():
+    """Доступные тарифы — только серверная конфигурация, не параметры цены из URL."""
+    plans = {"month": {"id": "month", "label": "%d дней" % DAYS, "rub": PRICE, "days": DAYS}}
+    if EXTRA_PLANS and PAY_READY:
+        plans["quarter"] = {"id": "quarter", "label": "3 месяца (90 дней)", "rub": 399, "days": 90}
+        plans["year"] = {"id": "year", "label": "Год (365 дней)", "rub": 1490, "days": 365}
+    return plans
+
+
+def selected_plan(plan_id):
+    return subscription_plans().get(plan_id or "month")
 
 
 def _pg_until(cur, uid):
@@ -675,10 +692,14 @@ def platega(method, path, body=None):
         return json.loads(r.read().decode("utf-8") or "{}")
 
 
-def new_order(uid):
-    """Заказ в базе + транзакция в Platega. Возвращает ссылку на оплату."""
-    if not 1 <= PRICE <= PLATEGA_MAX:
-        raise RuntimeError("цена %d ₽ вне лимита Platega (до %d ₽)" % (PRICE, PLATEGA_MAX))
+def new_order(uid, plan_id="month"):
+    """Создать заказ с неизменяемой ценой и сроком из серверного тарифа."""
+    plan = selected_plan(plan_id)
+    if not plan:
+        raise ValueError("Этот тариф недоступен. Выберите другой.")
+    price, days = plan["rub"], plan["days"]
+    if not 1 <= price <= PLATEGA_MAX or not 1 <= days <= 3650:
+        raise RuntimeError("Некорректная цена или срок подписки")
     oid = secrets.token_hex(12)
     now = int(time.time())
 
@@ -687,17 +708,17 @@ def new_order(uid):
                     (uid, now - 3600))
         if int(cur.fetchone()[0]) >= ORDERS_PER_HOUR:
             return False
-        cur.execute("INSERT INTO pm_orders (id, uid, rub, created) "
-                    "VALUES (%s, %s, %s, %s)", (oid, uid, PRICE, now))
+        cur.execute("INSERT INTO pm_orders (id, uid, rub, created, days) "
+                    "VALUES (%s, %s, %s, %s, %s)", (oid, uid, price, now, days))
         return True
     if not pg(add):
         raise ValueError("слишком много попыток оплаты — подождите час")
     r = platega("POST", "/v2/transaction/process", {
-        "paymentDetails": {"amount": PRICE, "currency": "RUB"},
-        "description": "Onyx: подписка Pro (поддержка нейросети), %d дней" % DAYS,
+        "paymentDetails": {"amount": price, "currency": "RUB"},
+        "description": "Onyx: подписка Pro (поддержка нейросети), %d дней" % days,
         "return": BASE + "/auth?step=paid&o=" + oid,
         "failedUrl": BASE + "/auth?step=payfail",
-        "payload": "pm1:" + uid,
+        "payload": "pm2:" + uid + ":" + oid,
         "orderId": oid,
         "metadata": {"userId": uid, "userName": "discord:" + uid,
                      # постоянный ID покупателя + почтовый домен (требование Platega)
@@ -708,69 +729,109 @@ def new_order(uid):
         raise ValueError("Platega ответила без ссылки на оплату")
 
     def link(cur):
-        cur.execute("UPDATE pm_orders SET tx = %s WHERE id = %s", (tx, oid))
+        cur.execute("UPDATE pm_orders SET tx = %s WHERE id = %s AND (tx IS NULL OR tx = %s)", (tx, oid, tx))
+        if cur.rowcount != 1:
+            raise RuntimeError("Заказ не соответствует транзакции")
     pg(link)
     return url
 
 
 def settle(tx):
-    """Сверить транзакцию с Platega и, если оплачена, продлить подписку.
-
-    Возвращает (итог, uid, срок). Безопасно вызывать сколько угодно раз:
-    платёж засчитывается один раз.
-    """
+    """Сверить транзакцию с Platega и выдать ровно оплаченный срок один раз."""
     if not TX_RE.match(tx or ""):
         return "bad-id", None, 0
     st = platega("GET", "/transaction/" + tx)
     status = str(st.get("status") or "").upper()
-    det = st.get("paymentDetails") or {}
-    try:
-        amount = float(det.get("amount") or 0)
-    except (TypeError, ValueError):
-        amount = 0.0
-    currency = str(det.get("currency") or "").upper()
-
-    def order(cur):
-        cur.execute("SELECT uid, rub FROM pm_orders WHERE tx = %s", (tx,))
-        return cur.fetchone()
-    row = pg(order)
-    if row:
-        uid, want = row[0], float(row[1])
-    else:
-        # заказа нет (например, база была пуста) — берём метку из платежа
-        m = re.match(r"^pm1:([0-9]{5,25})$", str(st.get("payload") or ""))
-        if not m:
-            return "unknown-order", None, 0
-        uid, want = m.group(1), float(PRICE)
 
     if status == "CHARGEBACKED":
         def back(cur):
             cur.execute("UPDATE pm_payments SET status = 'CHARGEBACKED' "
-                        "WHERE tx = %s AND status = 'CONFIRMED' RETURNING uid", (tx,))
-            if not cur.fetchone():
-                return False
+                        "WHERE tx = %s AND status = 'CONFIRMED' RETURNING uid, days", (tx,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            uid, days = row
+            uid = _pg_payment_uid(cur, uid)
+            # Старые платежи не содержали срока; для них сохраняем прежнее поведение.
             cur.execute("UPDATE pm_subs SET until = until - %s, updated = %s "
-                        "WHERE uid = %s", (DAYS * 86400, int(time.time()), uid))
-            return True
-        return ("chargeback" if pg(back) else "chargeback-noop"), uid, 0
+                        "WHERE uid = %s", (int(DAYS if days is None else days) * 86400, int(time.time()), uid))
+            return uid
+        uid = pg(back)
+        return ("chargeback" if uid else "chargeback-noop"), uid, 0
+
+    from decimal import Decimal, InvalidOperation
+    det = st.get("paymentDetails") or {}
+    try:
+        amount = Decimal(str(det.get("amount") or 0))
+    except (InvalidOperation, ValueError, TypeError):
+        amount = Decimal(0)
+    currency = str(det.get("currency") or "").upper()
+    payload = str(st.get("payload") or "")
+    fresh = re.fullmatch(r"pm2:([0-9]{5,25}):([0-9a-f]{24})", payload)
+
+    def order(cur):
+        cur.execute("SELECT uid, rub, days FROM pm_orders WHERE tx = %s", (tx,))
+        row = cur.fetchone()
+        if row or not fresh:
+            return row
+        # Callback может прийти до сохранения tx. Связываем только тот заказ,
+        # который был создан сервером и указан в ответе API Platega.
+        uid, oid = fresh.groups()
+        cur.execute("SELECT uid, rub, days, tx FROM pm_orders "
+                    "WHERE id = %s AND uid = %s FOR UPDATE", (oid, uid))
+        row = cur.fetchone()
+        if not row or (row[3] and row[3] != tx):
+            return None
+        if not row[3]:
+            cur.execute("UPDATE pm_orders SET tx = %s WHERE id = %s", (tx, oid))
+        return row[:3]
+
+    row = pg(order)
+    if row:
+        uid, want, days = row[0], Decimal(str(row[1])), int(DAYS if row[2] is None else row[2])
+    else:
+        # Совместимость с платежами до добавления нескольких тарифов.
+        # Новой оплате без сохранённого заказа срок по сумме не угадываем.
+        old = re.fullmatch(r"pm1:([0-9]{5,25})", payload)
+        if not old:
+            return "unknown-order", None, 0
+        uid, want, days = old.group(1), Decimal(PRICE), DAYS
     if status != "CONFIRMED":
         return status.lower() or "unknown", uid, 0
-    if currency != "RUB" or amount + 0.01 < want:
+    if currency != "RUB" or not amount.is_finite() or amount + Decimal("0.01") < want:
         return "too-little", uid, 0
-
-    res, until = pg(_pg_credit, tx, uid, amount)
+    if not 1 <= days <= 3650:
+        return "bad-duration", uid, 0
+    res, until = pg(_pg_credit, tx, uid, amount, days)
     return res, uid, until
 
 
-def _pg_credit(cur, tx, uid, amount):
-    """Засчитать платёж один раз и продлить подписку — одной транзакцией."""
-    cur.execute("INSERT INTO pm_payments (tx, uid, rub, status, at) "
-                "VALUES (%s, %s, %s, 'CONFIRMED', %s) "
+def _pg_payment_uid(cur, uid):
+    """После привязки Telegram подписка принадлежит основному аккаунту."""
+    if uid in TG_LINKS:
+        return TG_LINKS[uid]
+    cur.execute("SELECT dc FROM pm_links WHERE tg = %s", (uid,))
+    row = cur.fetchone()
+    return row[0] if row else uid
+
+
+def _pg_credit(cur, tx, uid, amount, days=None):
+    """Засчитать платёж и продлить подписку в одной транзакции."""
+    days = DAYS if days is None else int(days)
+    if not 1 <= days <= 3650:
+        raise ValueError("Некорректный срок подписки")
+    uid = _pg_payment_uid(cur, uid)
+    cur.execute("INSERT INTO pm_payments (tx, uid, rub, status, at, days) "
+                "VALUES (%s, %s, %s, 'CONFIRMED', %s, %s) "
                 "ON CONFLICT (tx) DO NOTHING RETURNING tx",
-                (tx, uid, amount, int(time.time())))
+                (tx, uid, amount, int(time.time()), days))
     if not cur.fetchone():
-        return "duplicate", _pg_until(cur, uid)
-    until = _pg_extend(cur, uid, DAYS)
+        cur.execute("SELECT status FROM pm_payments WHERE tx = %s", (tx,))
+        row = cur.fetchone()
+        if row and row[0] == "CONFIRMED":
+            return "duplicate", _pg_until(cur, uid)
+        return "chargeback-noop", 0
+    until = _pg_extend(cur, uid, days)
     cur.execute("UPDATE pm_payments SET until = %s WHERE tx = %s", (until, tx))
     return "ok", until
 
@@ -825,9 +886,9 @@ def handle_yoomoney(f):
 
 
 PAY_PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8">
-<title>Onyx — подписка</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Onyx — подписка</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;
-background:#0b0f17;color:#eef2f8;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+background:#0b0f17;color:#eef2f8;font:1rem/1.5 "Segoe UI",system-ui,sans-serif}
 .c{max-width:28rem;padding:2rem 2.2rem;border-radius:1.2rem;text-align:center;
 background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12)}
 h1{font-size:1.35rem;margin:0 0 .4rem}p{color:rgba(238,242,248,.7);margin:.3rem 0}
@@ -835,7 +896,11 @@ h1{font-size:1.35rem;margin:0 0 .4rem}p{color:rgba(238,242,248,.7);margin:.3rem 
 border-radius:.8rem;padding:.75rem 1.2rem;margin:.35rem;cursor:pointer;
 color:#fff;background:linear-gradient(135deg,#5b9dff,#7b6bff)}
 button.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}
-a{color:#8fb8ff}</style>
+a{color:#8fb8ff}
+*{box-sizing:border-box}body{min-height:100vh;min-height:100dvh;height:auto;padding:clamp(.75rem,4vw,1.5rem);overflow-wrap:break-word}
+.c{width:100%;max-width:32.4rem;padding:clamp(1rem,5vw,2rem) clamp(1rem,5vw,2.2rem);overflow-wrap:anywhere}
+a.b,button{max-width:100%;min-height:44px;white-space:normal}
+</style>
 <div class="c"><h1>Подписка Pro</h1>
 <p>Поддержка нейросети в помощнике Onyx на {days} дней.</p>
 <div class="p">{price} ₽</div>
@@ -1207,13 +1272,17 @@ def tg_update(u):
 
 
 _STYLE = """<style>body{margin:0;min-height:100vh;display:grid;place-items:center;
-background:#0b0f17;color:#eef2f8;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+background:#0b0f17;color:#eef2f8;font:1rem/1.5 "Segoe UI",system-ui,sans-serif}
 .c{max-width:28rem;padding:2rem 2.2rem;border-radius:1.2rem;text-align:center;
 background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12)}
 h1{font-size:1.3rem;margin:0 0 .5rem}p{color:rgba(238,242,248,.7);margin:.4rem 0}
 a.b{display:block;margin:.6rem 0;padding:.75rem 1.2rem;border-radius:.8rem;color:#fff;
 text-decoration:none;background:linear-gradient(135deg,#5b9dff,#7b6bff)}
-a.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}</style>"""
+a.w{background:rgba(255,255,255,.12)}small{color:rgba(238,242,248,.45)}
+*{box-sizing:border-box}body{min-height:100vh;min-height:100dvh;height:auto;padding:clamp(.75rem,4vw,1.5rem);overflow-wrap:break-word}
+.c{width:100%;max-width:32.4rem;padding:clamp(1rem,5vw,2rem) clamp(1rem,5vw,2.2rem);overflow-wrap:anywhere}
+a.b,button{max-width:100%;min-height:44px;white-space:normal}
+</style>"""
 
 CHOOSE_PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Onyx — вход</title>""" + _STYLE + """
@@ -1237,13 +1306,47 @@ fetch("/auth?step=tg_poll&n={n}",{cache:"no-store"}).then(function(r){return r.j
 
 # ---------------------------------------------------------------- страница ---
 PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8">
-<title>Onyx — вход</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Onyx — вход</title>
 <style>body{margin:0;height:100vh;display:grid;place-items:center;
-background:#0b0f17;color:#eef2f8;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+background:#0b0f17;color:#eef2f8;font:1rem/1.5 "Segoe UI",system-ui,sans-serif}
 .c{max-width:30rem;padding:2rem 2.2rem;border-radius:1.2rem;text-align:center;
 background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12)}
-h1{font-size:1.3rem;margin:0 0 .5rem}p{color:rgba(238,242,248,.7);margin:0}</style>
+h1{font-size:1.3rem;margin:0 0 .5rem}p{color:rgba(238,242,248,.7);margin:0}
+*{box-sizing:border-box}body{min-height:100vh;min-height:100dvh;height:auto;padding:clamp(.75rem,4vw,1.5rem);overflow-wrap:break-word}
+.c{width:100%;max-width:32.4rem;padding:clamp(1rem,5vw,2rem) clamp(1rem,5vw,2.2rem);overflow-wrap:anywhere}
+a.b,button{max-width:100%;min-height:44px;white-space:normal}
+</style>
 <div class="c"><h1>{title}</h1><p>{text}</p></div></html>"""
+
+
+def _plan_page(uid):
+    """Выбор срока в браузере (в том числе из старого клиента Onyx)."""
+    import html
+    links = []
+    for plan in subscription_plans().values():
+        qs = urllib.parse.urlencode({"step": "pay", "uid": uid, "plan": plan["id"]})
+        links.append('<a class="b" href="/auth?%s">%s — %d ₽</a>' % (
+            html.escape(qs, quote=True), html.escape(plan["label"]), plan["rub"]))
+    return ('<!doctype html><html lang="ru"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>Onyx — выбор подписки</title>' + _STYLE +
+            '<style>*{box-sizing:border-box}body{padding:1rem;min-height:100vh;min-height:100dvh}'
+            '.c{max-width:100%;width:min(100%,32rem);padding:clamp(1rem,5vw,2rem);overflow-wrap:anywhere}'
+            'a.b{min-height:44px}</style>'
+            '<div class="c"><h1>Выберите срок Pro</h1>'
+            '<p>Поддержка нейросети Onyx. Разовая оплата, без автопродления.</p>' +
+            "".join(links) +
+            '<p><small>Оплачивая, вы принимаете <a href="/terms.html">Пользовательское соглашение</a>'
+            ' и <a href="/privacy.html">Политику конфиденциальности</a>.</small></p></div></html>')
+
+
+def _web_return(st):
+    if st.get("next") not in ("download", "buy"):
+        return BASE + "/?login=ok"
+    qs = {"step": st["next"]}
+    if st["next"] == "buy" and st.get("plan"):
+        qs["plan"] = st["plan"]
+    return BASE + "/auth?" + urllib.parse.urlencode(qs)
 
 
 def _page(title, text):
@@ -1557,7 +1660,8 @@ class handler(BaseHTTPRequestHandler):
             out = {"configured": ready, "stats": bool(STATS),
                    "pay": True, "price": PRICE, "days": DAYS,
                    "paywall": PAYWALL, "subs": SUBS or False,
-                   "provider": PROVIDER or False, "keys": SUBS == "postgres"}
+                   "provider": PROVIDER or False, "keys": SUBS == "postgres",
+                   "plans": list(subscription_plans().values())}
             if not out["stats"]:
                 out["storage_vars"] = storage_names()
             return self._send(200, out)
@@ -1647,11 +1751,15 @@ class handler(BaseHTTPRequestHandler):
                 "vip": sorted(VIP)})
 
         if step == "buy":
-            # кнопка «Оплатить» на сайте: вход через Discord, потом оплата
+            plan = g("plan")
+            if plan and not selected_plan(plan):
+                return self._html(400, "Тариф недоступен", "Выберите другой срок.")
             who, _ = _who(self.headers)
-            if not who:
-                return self._go(BASE + "/auth?step=start&web=1&next=buy")
-            return self._go(BASE + "/auth?step=pay&uid=" + who["uid"])
+            qs = {"step": "pay", "uid": who["uid"]} if who else {
+                "step": "start", "web": 1, "next": "buy"}
+            if plan:
+                qs["plan"] = plan
+            return self._go(BASE + "/auth?" + urllib.parse.urlencode(qs))
 
         if step == "download":
             # скачать можно без входа; вошедших отмечаем в статистике
@@ -1671,13 +1779,19 @@ class handler(BaseHTTPRequestHandler):
             if not UID_RE.match(uid):
                 return self._html(400, "Не тот адрес",
                                   "Откройте оплату из программы.")
+            plan_id = g("plan")
+            plan = selected_plan(plan_id)
+            if not plan:
+                return self._html(400, "Тариф недоступен", "Выберите другой срок.")
             if not PAY_READY:                    # ключей Platega пока нет — заглушка
                 page = PAY_PAGE
-                for k, v in (("{days}", DAYS), ("{price}", PRICE), ("{uid}", uid)):
+                for k, v in (("{days}", plan["days"]), ("{price}", plan["rub"]), ("{uid}", uid)):
                     page = page.replace(k, str(v))
                 return self._send(200, page, "text/html; charset=utf-8")
+            if not plan_id and len(subscription_plans()) > 1:
+                return self._send(200, _plan_page(uid), "text/html; charset=utf-8")
             try:
-                return self._go(new_order(uid))
+                return self._go(new_order(uid, plan["id"]))
             except ValueError as e:
                 return self._html(429, "Не получилось", str(e))
             except Exception as e:
@@ -1742,6 +1856,8 @@ class handler(BaseHTTPRequestHandler):
             if g("web") == "1":
                 nxt = g("next") if g("next") in ("download", "buy", "home") else "home"
                 st = {"web": 1, "next": nxt}
+                if nxt == "buy" and g("plan") in ("month", "quarter", "year"):
+                    st["plan"] = g("plan")
             else:
                 port, nonce = _port(g("port")), g("nonce")[:64]
                 if not port or len(nonce) < 12:
@@ -1750,7 +1866,8 @@ class handler(BaseHTTPRequestHandler):
                 st = {"port": port, "nonce": nonce}
             qs = urllib.parse.urlencode(
                 {k: v for k, v in (("web", g("web")), ("next", g("next")),
-                                   ("port", g("port")), ("nonce", g("nonce"))) if v})
+                                   ("port", g("port")), ("nonce", g("nonce")),
+                                   ("plan", st.get("plan", ""))) if v})
             if step == "start" and TG_READY:
                 if not dc_ready:
                     return self._go(BASE + "/auth?step=tg_start&" + qs)
@@ -1781,8 +1898,7 @@ class handler(BaseHTTPRequestHandler):
                 return self._go(BASE + "/?login=linked")
             note_account(prof["uid"], web=bool(st.get("web")))
             if st.get("web"):
-                to = (BASE + "/auth?step=" + st["next"]
-                      if st.get("next") in ("download", "buy") else BASE + "/?login=ok")
+                to = _web_return(st)
                 return self._send(302, b"", "text/plain", {
                     "Location": to,
                     "Set-Cookie": "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "
@@ -1793,8 +1909,10 @@ class handler(BaseHTTPRequestHandler):
 
         if step in ("start", "dc") and g("web") == "1":
             nxt = g("next") if g("next") in ("download", "buy", "home") else "home"
-            state = sign({"web": 1, "next": nxt,
-                          "exp": int(time.time()) + STATE_TTL})
+            web_state = {"web": 1, "next": nxt, "exp": int(time.time()) + STATE_TTL}
+            if nxt == "buy" and g("plan") in ("month", "quarter", "year"):
+                web_state["plan"] = g("plan")
+            state = sign(web_state)
             return self._go("https://discord.com/oauth2/authorize?" +
                             urllib.parse.urlencode({
                                 "client_id": CLIENT_ID,
@@ -1835,8 +1953,7 @@ class handler(BaseHTTPRequestHandler):
                         or not pg(_pg_link, st["link_tg"], prof["uid"])):
                     return self._go(BASE + "/?login=fail")
             note_account(prof["uid"], web=True)
-            to = (BASE + "/auth?step=" + st["next"]
-                  if st.get("next") in ("download", "buy") else BASE + "/?login=ok")
+            to = _web_return(st)
             return self._send(302, b"", "text/plain", {
                 "Location": to,
                 "Set-Cookie": "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "
